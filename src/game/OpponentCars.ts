@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CarRig, PaintOption } from './GoldenHourScene';
 import { DriverPersonality } from './RaceAI';
 import { PorschePhysics } from './PorschePhysics';
+import { taillightIntensity } from './CarLights';
 
 /**
  * Factory 992 GT3 colours for the opponent field. Each opponent takes the next colour that is
@@ -118,8 +119,8 @@ export function cloneCarRig(source: CarRig, paintHex: string): CarRig {
 }
 
 /** Brake-light glow matching the player car's tail-light behaviour. */
-export function setTaillights(rig: CarRig, braking: boolean): void {
+export function setTaillights(rig: CarRig, braking: boolean, night = false): void {
   if (!rig.taillightMat) return;
   rig.taillightMat.emissive.set('#ff0a12');
-  rig.taillightMat.emissiveIntensity = braking ? 4.4 : 1.55;
+  rig.taillightMat.emissiveIntensity = taillightIntensity(braking, night);
 }

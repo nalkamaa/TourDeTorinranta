@@ -13,6 +13,7 @@ import { resolveCarContacts } from './game/CarContacts';
 import { OPPONENT_ROSTER, cloneCarRig, pickOpponentPaints, setTaillights, syncRigFromPhysics } from './game/OpponentCars';
 import { AIDriver, TrafficCar, buildRacingLine, handlingPaceScale } from './game/RaceAI';
 import { RaceDirector, RaceEntrant, StandingRow, buildGrid } from './game/RaceDirector';
+import { NightCarState, NightLights, TIME_OF_DAY_STORAGE_KEY, TimeOfDay, parseTimeOfDay } from './game/NightLighting';
 
 interface OuluDebugStats {
   fps: number;
@@ -23,6 +24,7 @@ interface OuluDebugStats {
   pos: [number, number, number];
   landmark: string | null;
   sunDeg: number;
+  timeOfDay: TimeOfDay;
   photoMode: boolean;
   racePhase: string;
   landmarks: Array<{ name: string; pos: [number, number, number]; trackIdx?: number }>;
@@ -89,6 +91,7 @@ interface OuluDebugAPI {
   teleport: (nameOrIdx: string | number) => { landmark: string | null; trackIdx: number; pos: [number, number, number] };
   setPhotoCam: (posArr: [number, number, number], lookAtArr: [number, number, number]) => void;
   setSun: (deg: number) => number;
+  setTimeOfDay: (tod: TimeOfDay) => TimeOfDay;
   setHudHidden: (hidden: boolean) => boolean;
   setPaint: (hexOrIdx: string | number) => void;
   getStats: () => OuluDebugStats;
@@ -163,6 +166,22 @@ function saveRaceField(count: number): void {
   }
 }
 
+function loadSavedTimeOfDay(): TimeOfDay {
+  try {
+    return parseTimeOfDay(localStorage.getItem(TIME_OF_DAY_STORAGE_KEY));
+  } catch {
+    return 'golden';
+  }
+}
+
+function saveTimeOfDay(tod: TimeOfDay): void {
+  try {
+    localStorage.setItem(TIME_OF_DAY_STORAGE_KEY, tod);
+  } catch {
+    // Ignore sandbox errors
+  }
+}
+
 interface Opponent {
   id: string;
   name: string;
@@ -180,6 +199,10 @@ async function bootstrap(): Promise<void> {
   const hudRoot = document.getElementById('hud-root') as HTMLElement;
 
   const sceneManager = new GoldenHourScene(canvas);
+  let timeOfDay = loadSavedTimeOfDay();
+  sceneManager.setNightMode(timeOfDay === 'night');
+  let nightLights: NightLights | null = null;
+  const nightCars: NightCarState[] = [];
   const audio = new EngineAudio();
   const cameraRig = new CameraRig();
   const lapTracker = new LapTracker();
@@ -300,8 +323,19 @@ async function bootstrap(): Promise<void> {
       return raceFieldSize;
     },
     onSunElevation: (deg) => sceneManager.setSunElevationDeg(deg),
+    onSelectTimeOfDay: (tod) => applyTimeOfDay(tod),
     onTeleportLandmark: (lm: LandmarkMeta) => handleTeleportLandmark(lm),
   });
+
+  /** Switch golden hour / night, persist it and refresh the start screen. */
+  function applyTimeOfDay(tod: TimeOfDay): TimeOfDay {
+    timeOfDay = parseTimeOfDay(tod);
+    saveTimeOfDay(timeOfDay);
+    sceneManager.setNightMode(timeOfDay === 'night');
+    nightLights?.setEnabled(timeOfDay === 'night');
+    hud.setTimeOfDay(timeOfDay);
+    return timeOfDay;
+  }
 
   function syncCarRigFromPhysics(): void {
     syncRigFromPhysics(carRig, physics);
@@ -582,6 +616,11 @@ async function bootstrap(): Promise<void> {
   hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
   hud.setControllerStatus(inputController.getStatus());
   hud.setRaceField(raceFieldSize);
+  nightLights = new NightLights(sceneManager.scene, track.meta.props.lamps, { maxCars: 1 + opponents.length });
+  nightLights.patchScene(sceneManager.scene);
+  nightCars.push({ rig: carRig, active: true, braking: false });
+  for (const op of opponents) nightCars.push({ rig: op.rig, active: false, braking: false });
+  applyTimeOfDay(timeOfDay);
   setupRaceField();
   syncCarRigFromPhysics();
   cameraRig.reset(physics.position, physics.getForwardVector());
@@ -714,6 +753,12 @@ async function bootstrap(): Promise<void> {
       return actual;
     },
 
+    setTimeOfDay: (tod: TimeOfDay) => {
+      const applied = applyTimeOfDay(tod);
+      sceneManager.render();
+      return applied;
+    },
+
     setHudHidden: (hidden: boolean) => {
       return hud.setHudHidden(hidden, true);
     },
@@ -738,6 +783,7 @@ async function bootstrap(): Promise<void> {
       pos: [round2(physics.position.x), round2(physics.position.y), round2(physics.position.z)],
       landmark: getNearestLandmarkName(physics.position),
       sunDeg: sceneManager.getSunElevationDeg(),
+      timeOfDay,
       photoMode: cameraRig.photoMode,
       racePhase,
       landmarks: track.meta.landmarks.map((l) => ({
@@ -972,7 +1018,7 @@ async function bootstrap(): Promise<void> {
 
     for (const op of activeOpponents) {
       syncRigFromPhysics(op.rig, op.physics);
-      setTaillights(op.rig, op.braking);
+      setTaillights(op.rig, op.braking, timeOfDay === 'night');
     }
   }
 
@@ -1122,6 +1168,15 @@ async function bootstrap(): Promise<void> {
         : sceneManager.camera.position
       : physics.position;
     sceneManager.updateEnvironment(now * 0.001, shadowFocus, telemetry.braking);
+    if (nightLights?.isEnabled()) {
+      nightCars[0].braking = telemetry.braking;
+      for (let i = 0; i < opponents.length; i++) {
+        const op = opponents[i];
+        nightCars[i + 1].active = activeOpponents.includes(op);
+        nightCars[i + 1].braking = op.braking;
+      }
+      nightLights.update(dt, sceneManager.camera, window.innerHeight * sceneManager.renderer.getPixelRatio(), nightCars);
+    }
     audio.update(
       telemetry.rpm,
       controlsEnabled || racePhase === 'countdown' ? input.throttle : 0,

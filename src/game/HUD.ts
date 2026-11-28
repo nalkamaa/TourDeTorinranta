@@ -1,4 +1,5 @@
 import { PORSCHE_PAINTS } from './GoldenHourScene';
+import type { TimeOfDay } from './NightLighting';
 import { CONTROLLER_OPTIONS, ControllerStatus, ControllerType } from './InputController';
 import { HandlingMode } from './PorschePhysics';
 import { StandingRow } from './RaceDirector';
@@ -20,7 +21,14 @@ export interface HudCallbacks {
   onSunElevation: (deg: number) => void;
   onTeleportLandmark: (lm: LandmarkMeta) => void;
   onSelectRaceField: (opponents: number) => number;
+  onSelectTimeOfDay: (tod: TimeOfDay) => TimeOfDay;
 }
+
+/** Time-of-day choices on the start screen. */
+export const TIME_OF_DAY_OPTIONS: Array<{ tod: TimeOfDay; name: string; tag: string; sub: string }> = [
+  { tod: 'golden', name: 'Golden Hour', tag: 'Sunset', sub: 'Low sun over the estuary' },
+  { tod: 'night', name: 'Night', tag: 'Lights On', sub: 'Street lamps • Headlights' },
+];
 
 /** Race field choices offered on the start screen (number of AI opponents). */
 export const RACE_FIELD_OPTIONS: Array<{ opponents: number; name: string; tag: string; sub: string }> = [
@@ -72,6 +80,10 @@ export class HUD {
   private readonly controllerCards = new Map<ControllerType, HTMLButtonElement>();
   private readonly handlingCards = new Map<HandlingMode, HTMLButtonElement>();
   private readonly fieldCards = new Map<number, HTMLButtonElement>();
+  private readonly todCards = new Map<TimeOfDay, HTMLButtonElement>();
+  private readonly startBadgeEl: HTMLElement;
+  private readonly sunControlEl: HTMLElement;
+  private timeOfDay: TimeOfDay = 'golden';
   private readonly standingsEl: HTMLElement;
   private readonly standingsPosEl: HTMLElement;
   private readonly standingsListEl: HTMLElement;
@@ -212,7 +224,7 @@ export class HUD {
 
       <div class="modal-overlay" id="start-modal">
         <div class="hud-panel start-card">
-          <div class="start-badge">Oulu Route #1 • Golden Hour Sunset</div>
+          <div class="start-badge" id="start-badge">Oulu Route #1 • Golden Hour Sunset</div>
           <h1 class="start-title">Porsche 911 GT3<br />Oulu Street Circuit</h1>
           <p class="start-desc" id="finish-summary">
             Race the golden 1:00.00 Ghost down Rantakatu past Toripolliisi and Kauppahalli with Oulu Theatre
@@ -294,6 +306,22 @@ export class HUD {
               ).join('')}
             </div>
           </div>
+          <div class="handling-section">
+            <div class="handling-section-label">Time of Day</div>
+            <div class="handling-grid tod-grid" id="tod-grid">
+              ${TIME_OF_DAY_OPTIONS.map(
+                (opt) => `
+                  <button type="button" class="field-card tod-card tod-${opt.tod}" data-tod="${opt.tod}">
+                    <div class="handling-card-top">
+                      <span class="handling-card-name">${opt.name}</span>
+                      <span class="handling-card-tag mono">${opt.tag}</span>
+                    </div>
+                    <div class="handling-card-sub">${opt.sub}</div>
+                  </button>
+                `
+              ).join('')}
+            </div>
+          </div>
           <div class="start-actions">
             <button class="btn-primary" id="btn-start" disabled>Loading Oulu OSM &amp; 911…</button>
             <span class="loading-note" id="loading-note">Preparing 3D City &amp; 911…</span>
@@ -345,7 +373,17 @@ export class HUD {
     this.standingsPosEl = root.querySelector('#hud-pos')!;
     this.standingsListEl = root.querySelector('#hud-standings-list')!;
 
-    root.querySelectorAll<HTMLButtonElement>('.field-card').forEach((card) => {
+    this.startBadgeEl = root.querySelector('#start-badge')!;
+    this.sunControlEl = root.querySelector('.sun-control')!;
+    root.querySelectorAll<HTMLButtonElement>('.tod-card').forEach((card) => {
+      const tod = card.dataset.tod as TimeOfDay;
+      this.todCards.set(tod, card);
+      card.addEventListener('click', () => {
+        this.setTimeOfDay(this.callbacks.onSelectTimeOfDay(tod));
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('.field-card[data-opponents]').forEach((card) => {
       const opponents = Number(card.dataset.opponents);
       this.fieldCards.set(opponents, card);
       card.addEventListener('click', () => {
@@ -458,7 +496,7 @@ export class HUD {
   setReady(): void {
     this.modalIsRestart = false;
     this.startBtn.disabled = false;
-    this.startBtn.textContent = 'Start Golden-Hour Race';
+    this.startBtn.textContent = this.startLabel();
     this.loadingEl.textContent = 'Ready at Kauppatori grid';
   }
 
@@ -548,6 +586,20 @@ export class HUD {
 
   toggleHudHidden(): boolean {
     return this.setHudHidden(!this.hudHidden, false);
+  }
+
+  private startLabel(): string {
+    return this.timeOfDay === 'night' ? 'Start Night Race' : 'Start Golden-Hour Race';
+  }
+
+  /** Highlight the chosen time of day, retitle the start screen and hide the sun slider at night. */
+  setTimeOfDay(tod: TimeOfDay): void {
+    this.timeOfDay = tod;
+    this.todCards.forEach((card, key) => card.classList.toggle('active', key === tod));
+    this.startBadgeEl.textContent =
+      tod === 'night' ? 'Oulu Route #1 • Night Race Under the Lamps' : 'Oulu Route #1 • Golden Hour Sunset';
+    this.sunControlEl.classList.toggle('hidden', tod === 'night');
+    if (!this.startBtn.disabled && !this.modalIsRestart) this.startBtn.textContent = this.startLabel();
   }
 
   setRaceField(opponents: number): void {
