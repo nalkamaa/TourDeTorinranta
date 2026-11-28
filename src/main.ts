@@ -444,14 +444,16 @@ async function bootstrap(): Promise<void> {
 
   function buildTraffic(): TrafficCar[] {
     const sample = physics.trackSample;
-    const traffic: TrafficCar[] = [
-      {
+    const traffic: TrafficCar[] = [];
+    // After the player's flag their car is parked on the line and drops out of contact; AI ignores it.
+    if (racePhase !== 'finished') {
+      traffic.push({
         id: 'player',
         s: sample.s,
         lateral: sample.lateralOffset,
         speedMs: Math.hypot(physics.velocity.x, physics.velocity.z),
-      },
-    ];
+      });
+    }
     for (const op of activeOpponents) {
       const os = op.physics.trackSample;
       traffic.push({
