@@ -1,8 +1,30 @@
+# Dependencies & build output
 node_modules/
 dist/
-*.blend1
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Blender autosave / backup files (keep the .blend sources)
+*.blend[0-9]
+*.blend[0-9][0-9]
+*.blend@
+blender/__pycache__/
+__pycache__/
+*.pyc
+
+# Logs
 *.log
+npm-debug.log*
+
+# OS / editor
 .DS_Store
 Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Local env
 .env
 .env.*

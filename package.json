@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "test": "tsc -p tsconfig.test.json && vitest run",
+    "test:watch": "vitest",
     "build:assets": "\"C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe\" --background --python blender/build_track_and_city.py && \"C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe\" --background --python blender/build_landmarks.py && \"C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe\" --background --python blender/build_porsche911.py"
   },
   "dependencies": {
@@ -15,6 +17,7 @@
   "devDependencies": {
     "@types/three": "^0.175.0",
     "typescript": "^5.7.3",
-    "vite": "^6.2.0"
+    "vite": "^6.2.0",
+    "vitest": "^3.2.7"
   }
 }
