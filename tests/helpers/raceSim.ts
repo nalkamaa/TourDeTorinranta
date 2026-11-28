@@ -5,6 +5,7 @@ import { AIDriver, DriverPersonality, TrafficCar, buildRacingLine, handlingPaceS
 import { RaceDirector, buildGrid } from '../../src/game/RaceDirector';
 import { TrackMeta, TrackSpline } from '../../src/game/TrackSpline';
 import { KidsLevel, kidsOpponentPace } from '../../src/game/KidsCup';
+import { weatherGrip } from '../../src/game/Weather';
 import ouluTrackMeta from '../../public/track_meta.json';
 
 export const IDLE: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
@@ -26,6 +27,8 @@ export interface RaceOptions {
   kidsLevel?: KidsLevel;
   /** Override the player's controls (e.g. a kid who keeps the throttle floored). */
   playerInput?: (aiInput: CarInput, car: PorschePhysics) => CarInput;
+  /** Road grip for every car (defaults to the Kids level's weather, else dry). */
+  surfaceGrip?: number;
 }
 
 export interface RaceResult {
@@ -54,6 +57,7 @@ export function simulateRace(
     mode = 'easy';
     opponents = kids.opponents;
   }
+  const grip = options.surfaceGrip ?? (kids ? weatherGrip(kids.weather) : 1);
   const line = buildRacingLine(track);
   const grid = buildGrid(opponents + 1);
   const defs = [
@@ -64,6 +68,7 @@ export function simulateRace(
     const physics = new PorschePhysics(track);
     physics.setHandlingMode(mode);
     if (kids) physics.easyTopSpeedMs = kids.topSpeedMs;
+    physics.surfaceGrip = grip;
     physics.resetToGrid(d.slot.backM, d.slot.lateralM);
     physics.step(0, IDLE, false);
     const driver = new AIDriver(d.id, track, physics, d.personality, line);

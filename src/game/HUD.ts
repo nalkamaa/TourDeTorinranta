@@ -1,5 +1,6 @@
 import { PORSCHE_PAINTS } from './GoldenHourScene';
 import type { TimeOfDay } from './NightLighting';
+import type { Weather } from './Weather';
 import { CONTROLLER_OPTIONS, ControllerStatus, ControllerType } from './InputController';
 import { HandlingMode } from './PorschePhysics';
 import { KIDS_LEVELS, KIDS_PRACTICE, KidsCupProgress, KidsRaceOutcome, getKidsLevel } from './KidsCup';
@@ -23,6 +24,7 @@ export interface HudCallbacks {
   onTeleportLandmark: (lm: LandmarkMeta) => void;
   onSelectRaceField: (opponents: number) => number;
   onSelectTimeOfDay: (tod: TimeOfDay) => TimeOfDay;
+  onSelectWeather: (weather: Weather) => Weather;
   onSelectKidsLevel: (level: number) => KidsCupProgress;
   onCeremonyContinue: () => void;
 }
@@ -45,6 +47,18 @@ export const TIME_OF_DAY_OPTIONS: Array<{ tod: TimeOfDay; name: string; tag: str
   { tod: 'golden', name: 'Golden Hour', tag: 'Sunset', sub: 'Low sun over the estuary' },
   { tod: 'night', name: 'Night', tag: 'Lights On', sub: 'Street lamps • Headlights' },
 ];
+
+/** Weather choices on the start screen. */
+export const WEATHER_OPTIONS: Array<{ weather: Weather; name: string; tag: string; sub: string }> = [
+  { weather: 'dry', name: 'Dry', tag: 'Autumn', sub: 'Grippy asphalt' },
+  { weather: 'winter', name: 'Winter', tag: '❄ Snow', sub: 'Packed snow • Slippery' },
+];
+
+/** Little condition chips for a Kids Cup level card. */
+export function kidsConditionsLabel(tod: TimeOfDay, weather: Weather): string {
+  const light = tod === 'night' ? '🌙 Night' : '☀️ Day';
+  return weather === 'winter' ? `${light} • ❄️ Snow` : light;
+}
 
 /** Race field choices offered on the start screen (number of AI opponents). */
 export const RACE_FIELD_OPTIONS: Array<{ opponents: number; name: string; tag: string; sub: string }> = [
@@ -97,6 +111,9 @@ export class HUD {
   private readonly handlingCards = new Map<HandlingMode, HTMLButtonElement>();
   private readonly fieldCards = new Map<number, HTMLButtonElement>();
   private readonly todCards = new Map<TimeOfDay, HTMLButtonElement>();
+  private readonly weatherCards = new Map<Weather, HTMLButtonElement>();
+  private weather: Weather = 'dry';
+  private conditionsLockedBy: number | null = null;
   private readonly startBadgeEl: HTMLElement;
   private readonly sunControlEl: HTMLElement;
   private timeOfDay: TimeOfDay = 'golden';
@@ -350,12 +367,28 @@ export class HUD {
               ).join('')}
             </div>
           </div>
-          <div class="handling-section">
-            <div class="handling-section-label">Time of Day</div>
+          <div class="handling-section conditions-section" id="tod-section">
+            <div class="handling-section-label">Time of Day <span class="conditions-lock mono hidden"></span></div>
             <div class="handling-grid tod-grid" id="tod-grid">
               ${TIME_OF_DAY_OPTIONS.map(
                 (opt) => `
                   <button type="button" class="field-card tod-card tod-${opt.tod}" data-tod="${opt.tod}">
+                    <div class="handling-card-top">
+                      <span class="handling-card-name">${opt.name}</span>
+                      <span class="handling-card-tag mono">${opt.tag}</span>
+                    </div>
+                    <div class="handling-card-sub">${opt.sub}</div>
+                  </button>
+                `
+              ).join('')}
+            </div>
+          </div>
+          <div class="handling-section conditions-section" id="weather-section">
+            <div class="handling-section-label">Weather <span class="conditions-lock mono hidden"></span></div>
+            <div class="handling-grid tod-grid" id="weather-grid">
+              ${WEATHER_OPTIONS.map(
+                (opt) => `
+                  <button type="button" class="field-card weather-card weather-${opt.weather}" data-weather="${opt.weather}">
                     <div class="handling-card-top">
                       <span class="handling-card-name">${opt.name}</span>
                       <span class="handling-card-tag mono">${opt.tag}</span>
@@ -440,7 +473,16 @@ export class HUD {
       const tod = card.dataset.tod as TimeOfDay;
       this.todCards.set(tod, card);
       card.addEventListener('click', () => {
-        this.setTimeOfDay(this.callbacks.onSelectTimeOfDay(tod));
+        if (this.conditionsLockedBy !== null) return;
+        this.callbacks.onSelectTimeOfDay(tod);
+      });
+    });
+    root.querySelectorAll<HTMLButtonElement>('.weather-card').forEach((card) => {
+      const w = card.dataset.weather as Weather;
+      this.weatherCards.set(w, card);
+      card.addEventListener('click', () => {
+        if (this.conditionsLockedBy !== null) return;
+        this.callbacks.onSelectWeather(w);
       });
     });
 
@@ -617,6 +659,7 @@ export class HUD {
             <span class="handling-card-tag mono">${tag}</span>
           </div>
           <div class="kids-card-name">${lv.name}</div>
+          <div class="kids-card-cond">${kidsConditionsLabel(lv.timeOfDay, lv.weather)}</div>
           <div class="handling-card-sub">${locked ? 'Locked' : lv.sub}</div>
         </button>`;
     });
@@ -736,7 +779,32 @@ export class HUD {
       if (sel === KIDS_PRACTICE) return 'Start Practice';
       return `Start Level ${sel} • ${getKidsLevel(sel).name}`;
     }
-    return this.timeOfDay === 'night' ? 'Start Night Race' : 'Start Golden-Hour Race';
+    const base = this.timeOfDay === 'night' ? 'Start Night Race' : 'Start Golden-Hour Race';
+    return this.weather === 'winter' ? `${base} • Snow` : base;
+  }
+
+  /**
+   * Show the conditions on screen. When a Kids Cup level sets them (`lockedByLevel`), the Time of
+   * Day / Weather cards show the level's choice and cannot be changed until Practice or another mode.
+   */
+  setConditions(sceneTod: TimeOfDay, sceneWeather: Weather, lockedByLevel: number | null): void {
+    this.weather = sceneWeather;
+    this.conditionsLockedBy = lockedByLevel;
+    this.weatherCards.forEach((card, key) => card.classList.toggle('active', key === sceneWeather));
+    this.root.querySelectorAll<HTMLElement>('.conditions-section').forEach((sec) => {
+      sec.classList.toggle('locked-by-level', lockedByLevel !== null);
+      const note = sec.querySelector<HTMLElement>('.conditions-lock');
+      if (note) {
+        note.textContent = lockedByLevel !== null ? `Set by Level ${lockedByLevel}` : '';
+        note.classList.toggle('hidden', lockedByLevel === null);
+      }
+    });
+    this.root.classList.toggle('winter', sceneWeather === 'winter');
+    this.setTimeOfDay(sceneTod);
+    if (sceneWeather === 'winter') {
+      this.startBadgeEl.textContent =
+        sceneTod === 'night' ? 'Oulu Route #1 • Snowy Winter Night' : 'Oulu Route #1 • Winter Sunset on the Ice';
+    }
   }
 
   /** Highlight the chosen time of day, retitle the start screen and hide the sun slider at night. */

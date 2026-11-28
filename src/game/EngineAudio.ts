@@ -1,3 +1,5 @@
+import { OpponentEngineVoices, OpponentSoundSource, SoundListener } from './OpponentAudio';
+
 interface SampleZoneConfig {
   id: string;
   url: string;
@@ -141,6 +143,9 @@ export class EngineAudio {
   private screechFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+
+  // AI rivals: pooled spatial voices sharing the decoded flat-6 samples
+  private opponentVoices: OpponentEngineVoices | null = null;
 
   private muted = false;
   private initialized = false;
@@ -414,6 +419,19 @@ export class EngineAudio {
       this.decelSource.start(0, 0.11);
     }
 
+    const lowIdx = ON_THROTTLE_ZONES.findIndex((z) => z.id === 'low');
+    const highIdx = ON_THROTTLE_ZONES.findIndex((z) => z.id === 'high');
+    const lowBuf = zoneBuffers[lowIdx];
+    const highBuf = zoneBuffers[highIdx];
+    if (lowBuf && highBuf && this.compressor) {
+      this.opponentVoices = new OpponentEngineVoices(this.ctx, this.compressor, {
+        low: lowBuf,
+        lowBaseRpm: ON_THROTTLE_ZONES[lowIdx].baseRpm,
+        high: highBuf,
+        highBaseRpm: ON_THROTTLE_ZONES[highIdx].baseRpm,
+      });
+    }
+
     this.shiftUpBuf = upBuf;
     this.shiftDownBuf = downBuf;
 
@@ -681,6 +699,16 @@ export class EngineAudio {
     src.connect(lp).connect(g).connect(this.compressor);
     src.start(t0, Math.random() * 0.5);
     src.stop(t0 + 0.5);
+  }
+
+  /** Spatial engine sound for the nearest AI rivals (pass listener null to silence them). */
+  updateOpponents(sources: OpponentSoundSource[], listener: SoundListener | null): void {
+    this.opponentVoices?.update(sources, listener);
+  }
+
+  /** Rival ids currently given a voice (QA). */
+  getOpponentVoiceAssignment(): Array<string | null> {
+    return this.opponentVoices?.getAssignment() ?? [];
   }
 
   toggleMute(): boolean {

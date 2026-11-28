@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import './style.css';
 import { CameraMode, CameraRig } from './game/CameraRig';
+import { OpponentSoundSource, SoundListener } from './game/OpponentAudio';
+import { WEATHER_STORAGE_KEY, Weather, parseWeather, weatherGrip } from './game/Weather';
 import { EngineAudio } from './game/EngineAudio';
 import { GhostCar } from './game/GhostCar';
 import { CarRig, GoldenHourScene, PORSCHE_PAINTS } from './game/GoldenHourScene';
@@ -38,7 +40,15 @@ interface OuluDebugStats {
   pos: [number, number, number];
   landmark: string | null;
   sunDeg: number;
+  /** Time of day the user picked on the start screen (free races / practice). */
   timeOfDay: TimeOfDay;
+  /** Weather the user picked on the start screen (free races / practice). */
+  weather: Weather;
+  /** Conditions actually on screen (a Kids Cup level sets its own). */
+  sceneTimeOfDay: TimeOfDay;
+  sceneWeather: Weather;
+  surfaceGrip: number;
+  opponentVoices: Array<string | null>;
   photoMode: boolean;
   racePhase: string;
   landmarks: Array<{ name: string; pos: [number, number, number]; trackIdx?: number }>;
@@ -107,6 +117,7 @@ interface OuluDebugAPI {
   setPhotoCam: (posArr: [number, number, number], lookAtArr: [number, number, number]) => void;
   setSun: (deg: number) => number;
   setTimeOfDay: (tod: TimeOfDay) => TimeOfDay;
+  setWeather: (weather: Weather) => Weather;
   setHudHidden: (hidden: boolean) => boolean;
   setPaint: (hexOrIdx: string | number) => void;
   getStats: () => OuluDebugStats;
@@ -209,6 +220,22 @@ function formatRaceTime(sec: number): string {
   return `${m}:${s.toFixed(2).padStart(5, '0')}`;
 }
 
+function loadSavedWeather(): Weather {
+  try {
+    return parseWeather(localStorage.getItem(WEATHER_STORAGE_KEY));
+  } catch {
+    return 'dry';
+  }
+}
+
+function saveWeather(w: Weather): void {
+  try {
+    localStorage.setItem(WEATHER_STORAGE_KEY, w);
+  } catch {
+    // Ignore sandbox errors
+  }
+}
+
 function loadSavedTimeOfDay(): TimeOfDay {
   try {
     return parseTimeOfDay(localStorage.getItem(TIME_OF_DAY_STORAGE_KEY));
@@ -233,6 +260,7 @@ interface Opponent {
   rig: CarRig;
   color: string;
   braking: boolean;
+  throttle: number;
 }
 
 const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
@@ -243,7 +271,12 @@ async function bootstrap(): Promise<void> {
 
   const sceneManager = new GoldenHourScene(canvas);
   let timeOfDay = loadSavedTimeOfDay();
-  sceneManager.setNightMode(timeOfDay === 'night');
+  let weather = loadSavedWeather();
+  /** Conditions on screen right now: the selected Kids Cup level's, otherwise the user's choice. */
+  let sceneTod: TimeOfDay = timeOfDay;
+  let sceneWeather: Weather = weather;
+  sceneManager.setNightMode(sceneTod === 'night');
+  sceneManager.setWinterMode(weather === 'winter');
   let nightLights: NightLights | null = null;
   const nightCars: NightCarState[] = [];
   const audio = new EngineAudio();
@@ -396,6 +429,7 @@ async function bootstrap(): Promise<void> {
     },
     onSunElevation: (deg) => sceneManager.setSunElevationDeg(deg),
     onSelectTimeOfDay: (tod) => applyTimeOfDay(tod),
+    onSelectWeather: (w) => applyWeather(w),
     onTeleportLandmark: (lm: LandmarkMeta) => handleTeleportLandmark(lm),
     onSelectKidsLevel: (level) => {
       kidsProgress = selectKidsLevel(kidsProgress, level);
@@ -410,10 +444,34 @@ async function bootstrap(): Promise<void> {
   function applyTimeOfDay(tod: TimeOfDay): TimeOfDay {
     timeOfDay = parseTimeOfDay(tod);
     saveTimeOfDay(timeOfDay);
-    sceneManager.setNightMode(timeOfDay === 'night');
-    nightLights?.setEnabled(timeOfDay === 'night');
-    hud.setTimeOfDay(timeOfDay);
+    applyConditions();
     return timeOfDay;
+  }
+
+  /** Switch dry / winter, persist it and refresh the start screen. */
+  function applyWeather(w: Weather): Weather {
+    weather = parseWeather(w);
+    saveWeather(weather);
+    applyConditions();
+    return weather;
+  }
+
+  /**
+   * Put the right light and road on screen: a Kids Cup level brings its own (levels alternate day
+   * and night, the last ones on snow); free races and practice use the start-screen choices.
+   */
+  function applyConditions(): void {
+    const lv = selectedKidsLevel();
+    sceneTod = lv ? lv.timeOfDay : timeOfDay;
+    sceneWeather = lv ? lv.weather : weather;
+    sceneManager.setNightMode(sceneTod === 'night');
+    sceneManager.setWinterMode(sceneWeather === 'winter');
+    nightLights?.setEnabled(sceneTod === 'night');
+    nightLights?.setHeadlightGain(sceneWeather === 'winter' ? 0.6 : 1);
+    const grip = weatherGrip(sceneWeather);
+    if (physics) physics.surfaceGrip = grip;
+    for (const op of opponents) op.physics.surfaceGrip = grip;
+    hud.setConditions(sceneTod, sceneWeather, lv ? lv.level : null);
   }
 
   function syncCarRigFromPhysics(): void {
@@ -457,6 +515,7 @@ async function bootstrap(): Promise<void> {
   }
 
   function setupRaceField(): void {
+    applyConditions();
     const count = Math.min(effectiveFieldSize(), opponents.length);
     if (count <= 0) {
       leaveRaceField();
@@ -700,6 +759,7 @@ async function bootstrap(): Promise<void> {
       rig,
       color: '#ffffff',
       braking: false,
+      throttle: 0,
     };
   });
   applyOpponentPaints();
@@ -856,6 +916,12 @@ async function bootstrap(): Promise<void> {
       return applied;
     },
 
+    setWeather: (w: Weather) => {
+      const applied = applyWeather(w);
+      sceneManager.render();
+      return applied;
+    },
+
     setHudHidden: (hidden: boolean) => {
       return hud.setHudHidden(hidden, true);
     },
@@ -881,6 +947,11 @@ async function bootstrap(): Promise<void> {
       landmark: getNearestLandmarkName(physics.position),
       sunDeg: sceneManager.getSunElevationDeg(),
       timeOfDay,
+      weather,
+      sceneTimeOfDay: sceneTod,
+      sceneWeather,
+      surfaceGrip: physics.surfaceGrip,
+      opponentVoices: audio.getOpponentVoiceAssignment(),
       photoMode: cameraRig.photoMode,
       racePhase,
       landmarks: track.meta.landmarks.map((l) => ({
@@ -1125,6 +1196,7 @@ async function bootstrap(): Promise<void> {
       const input = aiDriving ? op.driver.computeInput(dt, traffic, director.raceTime) : IDLE_INPUT;
       const tel = op.physics.step(dt, input, aiDriving);
       op.braking = tel.braking;
+      op.throttle = input.throttle;
     }
 
     if (aiDriving) {
@@ -1143,8 +1215,50 @@ async function bootstrap(): Promise<void> {
 
     for (const op of activeOpponents) {
       syncRigFromPhysics(op.rig, op.physics);
-      setTaillights(op.rig, op.braking, timeOfDay === 'night');
+      setTaillights(op.rig, op.braking, sceneTod === 'night');
     }
+  }
+
+  const opponentSoundSources: OpponentSoundSource[] = [];
+  const soundListener: SoundListener = { x: 0, y: 0, z: 0, rightX: 1, rightZ: 0, fwdX: 0, fwdZ: -1, vx: 0, vz: 0 };
+  const camRight = new THREE.Vector3();
+  const camFwd = new THREE.Vector3();
+
+  /** Spatial engine sound of the rivals around the camera (nearest few get a voice). */
+  function updateOpponentAudio(inPhotoMode: boolean): void {
+    const audible = director && activeOpponents.length > 0 && racePhase !== 'menu';
+    if (!audible) {
+      audio.updateOpponents([], null);
+      return;
+    }
+    const cam = sceneManager.camera;
+    cam.getWorldDirection(camFwd);
+    camFwd.y = 0;
+    if (camFwd.lengthSq() < 1e-6) camFwd.set(0, 0, -1);
+    camFwd.normalize();
+    camRight.set(-camFwd.z, 0, camFwd.x);
+    soundListener.x = cam.position.x;
+    soundListener.y = cam.position.y;
+    soundListener.z = cam.position.z;
+    soundListener.fwdX = camFwd.x;
+    soundListener.fwdZ = camFwd.z;
+    soundListener.rightX = camRight.x;
+    soundListener.rightZ = camRight.z;
+    soundListener.vx = inPhotoMode ? 0 : physics.velocity.x;
+    soundListener.vz = inPhotoMode ? 0 : physics.velocity.z;
+    opponentSoundSources.length = activeOpponents.length;
+    activeOpponents.forEach((op, i) => {
+      const src = (opponentSoundSources[i] ??= { id: op.id, x: 0, y: 0, z: 0, vx: 0, vz: 0, rpm: 0, throttle: 0 });
+      src.id = op.id;
+      src.x = op.physics.position.x;
+      src.y = op.physics.position.y;
+      src.z = op.physics.position.z;
+      src.vx = inPhotoMode ? 0 : op.physics.velocity.x;
+      src.vz = inPhotoMode ? 0 : op.physics.velocity.z;
+      src.rpm = op.physics.rpm;
+      src.throttle = op.throttle;
+    });
+    audio.updateOpponents(opponentSoundSources, soundListener);
   }
 
   /** Kids Cup champion: podium with the winner and the next two finishers, trophy, confetti, fireworks. */
@@ -1171,10 +1285,10 @@ async function bootstrap(): Promise<void> {
     const center = track.points[idx].clone();
     center.y = track.projectPoint(center, idx).elevation;
     const tang = track.tangents[idx];
-    ceremony.start(center, Math.atan2(-tang.x, -tang.z), top.map((r) => rigFor(r.id)), timeOfDay === 'night');
+    ceremony.start(center, Math.atan2(-tang.x, -tang.z), top.map((r) => rigFor(r.id)), sceneTod === 'night');
     for (const r of top) {
       const rig = rigFor(r.id);
-      if (rig) setTaillights(rig, false, timeOfDay === 'night');
+      if (rig) setTaillights(rig, false, sceneTod === 'night');
     }
     racePhase = 'ceremony';
     audio.playFanfare();
@@ -1224,6 +1338,7 @@ async function bootstrap(): Promise<void> {
       nightLights.update(dt, sceneManager.camera, window.innerHeight * sceneManager.renderer.getPixelRatio(), nightCars);
     }
     audio.update(900, 0, 1, 0, 0, false);
+    audio.updateOpponents([], null);
     sceneManager.render();
   }
 
@@ -1410,6 +1525,7 @@ async function bootstrap(): Promise<void> {
       telemetry.speedKmh,
       telemetry.braking
     );
+    updateOpponentAudio(inPhotoMode);
 
     sceneManager.render();
 

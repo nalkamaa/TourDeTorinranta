@@ -438,6 +438,11 @@ export class NightLights {
     this.group.add(this.flares);
   }
 
+  /** Scale headlight brightness (fresh snow throws the low beams back much harder than asphalt). */
+  setHeadlightGain(gain: number): void {
+    this.headlightUniforms.uHlColor.value.set('#eef3ff').multiplyScalar(gain);
+  }
+
   setEnabled(on: boolean): void {
     this.enabled = on;
     this.group.visible = on;

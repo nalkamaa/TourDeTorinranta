@@ -5,6 +5,8 @@ export type HandlingMode = 'easy' | 'sport' | 'track';
 
 /** Default Easy (Kids) top speed: 40.5 m/s ~ 146 km/h. */
 export const EASY_TOP_SPEED_MS = 40.5;
+/** Tyre-road friction scale on packed snow / ice (winter preset). 1.0 = dry asphalt. */
+export const WINTER_GRIP = 0.72;
 export type InputSource = 'keyboard' | 'wheel';
 
 export interface CarInput {
@@ -63,6 +65,16 @@ function evalTireLateralForce(
   return Math.sign(alpha) * norm * peakForce;
 }
 
+/** Drive force available on a surface: snow tyres still find ~70 % traction on packed snow. */
+export function tractionScale(grip: number): number {
+  return THREE.MathUtils.clamp(0.25 + 0.75 * grip, 0.3, 1);
+}
+
+/** ABS braking on a surface: stopping falls off a little faster than cornering grip. */
+export function brakeGripScale(grip: number): number {
+  return THREE.MathUtils.clamp(grip * grip * 0.35 + grip * 0.65, 0.3, 1);
+}
+
 function shortAngleDiff(from: number, to: number): number {
   return Math.atan2(Math.sin(to - from), Math.cos(to - from));
 }
@@ -96,6 +108,16 @@ export class PorschePhysics {
   handlingMode: HandlingMode = 'easy';
   /** Easy (Kids) top speed (m/s). Raised by later Kids Cup levels so faster rivals stay beatable. */
   easyTopSpeedMs = EASY_TOP_SPEED_MS;
+  /**
+   * Road surface grip (1 = dry asphalt, WINTER_GRIP = packed snow). Scales tyre friction, braking,
+   * traction and the steering envelope, so AI speed profiles and the Easy corner assist follow it.
+   */
+  surfaceGrip = 1.0;
+
+  /** 0 on dry asphalt .. 1 on full winter snow (drives the extra slide character on snow). */
+  get snowFactor(): number {
+    return THREE.MathUtils.clamp((1 - this.surfaceGrip) / (1 - WINTER_GRIP), 0, 1);
+  }
 
   // Exact physics simulation state for fixed-step interpolation
   private readonly simPosition = new THREE.Vector3();
@@ -331,7 +353,7 @@ export class PorschePhysics {
     const lowSpeedLatG = isEasy ? 2.26 : (isWheel ? (isSport ? 2.16 : 2.22) : isSport ? 2.12 : 2.18);
     const highSpeedLatG = isEasy ? 1.30 : (isWheel ? (isSport ? 1.12 : 1.24) : isSport ? 1.02 : 1.15);
     const targetPeakLatG = THREE.MathUtils.lerp(lowSpeedLatG, highSpeedLatG, speedTaper);
-    const targetPeakLatAccel = targetPeakLatG * GRAVITY;
+    const targetPeakLatAccel = targetPeakLatG * GRAVITY * this.surfaceGrip;
     const ackermannAngle = Math.atan((this.wheelbase * targetPeakLatAccel) / Math.max(speed * speed, 18));
     const slipAllowance = THREE.MathUtils.lerp(
       isEasy ? 0.160 : (isWheel ? 0.155 : 0.145),
@@ -551,11 +573,17 @@ export class PorschePhysics {
     let cornerAssistBrake = 0;
     let cornerThrottleScale = 1.0;
     if (isEasy) {
-      const lookaheadM = Math.max(75, speed * 2.2);
+      // Snow: look further ahead so the assist starts lifting earlier for the longer braking zones.
+      const lookaheadM = Math.max(75, speed * 2.2) / Math.max(0.5, this.surfaceGrip);
       const corner = this.track.getUpcomingCorner(this.trackHintIdx, lookaheadM);
-      if ((corner.severity === 'sharp' || corner.severity === 'medium') && corner.distanceM <= lookaheadM) {
-        const targetSpeedMs = (corner.recommendedSpeedKmh * 0.95) / 3.6;
-        const floorSpeedMs = (corner.recommendedSpeedKmh * 0.85) / 3.6;
+      // On snow even the gentle bends need a lift, so the assist watches those too.
+      const assisted =
+        corner.severity === 'sharp' || corner.severity === 'medium' || (corner.severity === 'gentle' && this.surfaceGrip < 0.95);
+      if (assisted && corner.distanceM <= lookaheadM) {
+        // Recommended corner speeds scale with sqrt(grip): v = sqrt(mu * g / k).
+        const gripSpeed = Math.sqrt(this.surfaceGrip);
+        const targetSpeedMs = (corner.recommendedSpeedKmh * 0.95 * gripSpeed) / 3.6;
+        const floorSpeedMs = (corner.recommendedSpeedKmh * 0.85 * gripSpeed) / 3.6;
         if (vLong > targetSpeedMs) {
           const overspeed = vLong - targetSpeedMs;
           const proximity = THREE.MathUtils.clamp(1.0 - corner.distanceM / lookaheadM, 0, 1);
@@ -582,7 +610,7 @@ export class PorschePhysics {
       } else if (isSport && Math.abs(beta) > 0.12 && vLong > 6) {
         tcScale = THREE.MathUtils.clamp(1.0 - (Math.abs(beta) - 0.12) * 1.35, 0.65, 1.0);
       }
-      const accelBase = isEasy ? 9.8 : 13.4;
+      const accelBase = (isEasy ? 9.8 : 13.4) * tractionScale(this.surfaceGrip);
       aDrive += this.smoothThrottle * cornerThrottleScale * accelBase * powerCurve * tcScale;
     }
 
@@ -595,7 +623,7 @@ export class PorschePhysics {
     if (this.smoothBrake > 0.01) {
       if (vLong > 0.8) {
         // Carbon-ceramic ABS braking (~2.85g crisp, fade-free stopping power)
-        aDrive -= this.smoothBrake * 28.0;
+        aDrive -= this.smoothBrake * 28.0 * brakeGripScale(this.surfaceGrip);
         this.braking = true;
         this.stopHoldTimer = 0;
       } else if (vLong > -0.25 && this.stopHoldTimer < stopHoldDuration) {
@@ -679,7 +707,7 @@ export class PorschePhysics {
 
       const hbFrontScale = input.handbrake ? (isEasy ? 0.92 : isSport ? 0.84 : 0.85) : 1.0;
       const baseMuFront = isEasy ? 2.55 : isSport ? 2.14 : 2.18;
-      const muFront = baseMuFront * brakeFrontScale * hbFrontScale;
+      const muFront = baseMuFront * brakeFrontScale * hbFrontScale * this.surfaceGrip;
 
       let muRear: number;
       if (isEasy) {
@@ -690,11 +718,14 @@ export class PorschePhysics {
           muRear = isSport ? 1.64 : 1.48;
         }
       }
+      muRear *= this.surfaceGrip;
+      const snow = this.snowFactor;
 
       const peakAlphaF = isEasy ? 0.160 : 0.148;
       const peakAlphaR = isEasy ? 0.150 : (input.handbrake ? 0.160 : 0.132);
-      const slideRatioF = isEasy ? 0.95 : 0.90;
-      const slideRatioR = isEasy ? 0.95 : (input.handbrake ? 0.89 : isSport ? 0.93 : 0.88);
+      // Snow: grip falls away more past the peak, so slides are longer and need a gentler hand.
+      const slideRatioF = (isEasy ? 0.95 : 0.90) - snow * 0.08;
+      const slideRatioR = (isEasy ? 0.95 : (input.handbrake ? 0.89 : isSport ? 0.93 : 0.88)) - snow * 0.10;
 
       const fyFront = -evalTireLateralForce(alphaFront, peakAlphaF, fzFront * muFront, slideRatioF);
       const fyRear = -evalTireLateralForce(alphaRear, peakAlphaR, fzRear * muRear, slideRatioR);
@@ -743,7 +774,7 @@ export class PorschePhysics {
 
       // ESC intervenes cleanly if rear tries to spin past safe slip angle or yaw exceeds envelope
       const maxSafeBeta = isEasy
-        ? (input.handbrake ? 0.16 : 0.08)
+        ? (input.handbrake ? 0.16 : 0.08 + snow * 0.04)
         : (input.handbrake ? (isSport ? 0.28 : 0.36) : isSport ? 0.12 : 0.22);
       const betaExcess = Math.max(0, Math.abs(beta) - maxSafeBeta);
       if (input.handbrake || betaExcess > 0.004 || ((isSport || isEasy) && Math.abs(yawErr) > (isEasy ? 0.15 : 0.22))) {

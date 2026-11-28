@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CarInput, HandlingMode, PorschePhysics } from './PorschePhysics';
+import { CarInput, HandlingMode, PorschePhysics, brakeGripScale, tractionScale } from './PorschePhysics';
 import { TrackSpline } from './TrackSpline';
 
 /** Signed shortest distance from s0 to s1 on a closed loop of length L (range -L/2..L/2). */
@@ -112,9 +112,9 @@ export function buildSpeedProfile(track: TrackSpline, car: PorschePhysics, gripM
   const n = track.count;
   const isEasy = car.handlingMode === 'easy';
   const topSpeed = isEasy ? car.easyTopSpeedMs - 0.5 : 64.0;
-  const accelBase = isEasy ? 9.8 : 13.4;
+  const accelBase = (isEasy ? 9.8 : 13.4) * tractionScale(car.surfaceGrip);
   const topRef = isEasy ? car.easyTopSpeedMs : 65.0;
-  const brakeDecel = isEasy ? 12.5 : 16.0;
+  const brakeDecel = (isEasy ? 12.5 : 16.0) * brakeGripScale(car.surfaceGrip);
   const curv = smoothedCurvatures(track, 2);
 
   const v = new Array<number>(n).fill(topSpeed);
@@ -165,6 +165,7 @@ export class AIDriver {
   private profile: number[] = [];
   private profileMode: HandlingMode | null = null;
   private profileTopSpeed = 0;
+  private profileGrip = 1;
   private readonly line: number[];
   private targetLateral = 0;
   private stuckTimer = 0;
@@ -191,11 +192,13 @@ export class AIDriver {
     if (
       this.profileMode !== this.car.handlingMode ||
       this.profileTopSpeed !== this.car.easyTopSpeedMs ||
+      this.profileGrip !== this.car.surfaceGrip ||
       this.profile.length !== this.track.count
     ) {
       this.profile = buildSpeedProfile(this.track, this.car);
       this.profileMode = this.car.handlingMode;
       this.profileTopSpeed = this.car.easyTopSpeedMs;
+      this.profileGrip = this.car.surfaceGrip;
     }
   }
 

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { EASY_TOP_SPEED_MS } from './PorschePhysics';
+import type { TimeOfDay } from './NightLighting';
+import type { Weather } from './Weather';
 
 /**
  * Kids Cup: a five-level career for Easy (Kids) mode. Every level brings faster rivals that
@@ -22,6 +24,10 @@ export interface KidsLevel {
   bandM: number;
   /** Easy top speed (m/s) for every car in this level. */
   topSpeedMs: number;
+  /** Light for the race: levels alternate golden-hour day and night. */
+  timeOfDay: TimeOfDay;
+  /** Road conditions: the last levels are raced on slippery winter snow. */
+  weather: Weather;
 }
 
 export const KIDS_LEVELS: KidsLevel[] = [
@@ -35,17 +41,21 @@ export const KIDS_LEVELS: KidsLevel[] = [
     pushMax: 0.03,
     bandM: 2500,
     topSpeedMs: EASY_TOP_SPEED_MS,
+    timeOfDay: 'golden',
+    weather: 'dry',
   },
   {
     level: 2,
     name: 'Kauppahalli Cup',
-    sub: '5 rivals • Quicker',
+    sub: '5 rivals • Night race',
     opponents: 5,
     pace: 0.94,
     waitMax: 0.04,
     pushMax: 0.03,
     bandM: 2500,
     topSpeedMs: 41.5,
+    timeOfDay: 'night',
+    weather: 'dry',
   },
   {
     level: 3,
@@ -57,28 +67,34 @@ export const KIDS_LEVELS: KidsLevel[] = [
     pushMax: 0.025,
     bandM: 3000,
     topSpeedMs: 42.5,
+    timeOfDay: 'golden',
+    weather: 'dry',
   },
   {
     level: 4,
     name: 'City Hall Trophy',
-    sub: '5 rivals • Fast',
+    sub: '5 rivals • Snowy night',
     opponents: 5,
-    pace: 1.04,
+    pace: 1.06,
     waitMax: 0.01,
     pushMax: 0.02,
     bandM: 3500,
     topSpeedMs: 43.5,
+    timeOfDay: 'night',
+    weather: 'winter',
   },
   {
     level: 5,
     name: 'Oulu Grand Prix',
-    sub: '5 rivals • Champions',
+    sub: '5 rivals • Winter champions',
     opponents: 5,
     pace: 1.08,
     waitMax: 0.0,
     pushMax: 0.015,
     bandM: 4000,
     topSpeedMs: 44.5,
+    timeOfDay: 'golden',
+    weather: 'winter',
   },
 ];
 
