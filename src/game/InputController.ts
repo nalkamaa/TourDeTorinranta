@@ -62,16 +62,16 @@ interface NativeXInputSnapshot {
 }
 
 // Standard XInput wButtons bitmask
-const XINPUT_DPAD_LEFT = 0x0004;
-const XINPUT_DPAD_RIGHT = 0x0008;
-const XINPUT_START = 0x0010;
-const XINPUT_BACK = 0x0020;
-const XINPUT_LB = 0x0100;
-const XINPUT_RB = 0x0200;
-const XINPUT_A = 0x1000;
-const XINPUT_B = 0x2000;
-const XINPUT_X = 0x4000;
-const XINPUT_Y = 0x8000;
+export const XINPUT_DPAD_LEFT = 0x0004;
+export const XINPUT_DPAD_RIGHT = 0x0008;
+export const XINPUT_START = 0x0010;
+export const XINPUT_BACK = 0x0020;
+export const XINPUT_LB = 0x0100;
+export const XINPUT_RB = 0x0200;
+export const XINPUT_A = 0x1000;
+export const XINPUT_B = 0x2000;
+export const XINPUT_X = 0x4000;
+export const XINPUT_Y = 0x8000;
 
 const NATIVE_BRIDGE_STALE_MS = 2000;
 
@@ -108,14 +108,14 @@ export const WHEEL_TUNING = {
   brakeGamma: BRAKE_GAMMA,
 } as const;
 
-function conditionSteering(rawAxis: number, deadzone: number): number {
+export function conditionSteering(rawAxis: number, deadzone: number): number {
   const absVal = Math.abs(rawAxis);
   if (absVal <= deadzone) return 0;
   const norm = THREE.MathUtils.clamp((absVal - deadzone) / (1 - deadzone), 0, 1);
   return Math.sign(rawAxis) * norm;
 }
 
-function conditionPedal(raw: number, deadzone: number, topSat: number, gamma: number): number {
+export function conditionPedal(raw: number, deadzone: number, topSat: number, gamma: number): number {
   const clamped = THREE.MathUtils.clamp(raw, 0, 1);
   if (clamped <= deadzone) return 0;
   const norm = THREE.MathUtils.clamp((clamped - deadzone) / Math.max(0.05, topSat - deadzone), 0, 1);
