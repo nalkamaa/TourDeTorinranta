@@ -4,9 +4,23 @@ import { CameraMode, CameraRig } from './game/CameraRig';
 import { EngineAudio } from './game/EngineAudio';
 import { GhostCar } from './game/GhostCar';
 import { CarRig, GoldenHourScene, PORSCHE_PAINTS } from './game/GoldenHourScene';
-import { HUD } from './game/HUD';
+import { HUD, KidsFinishInfo, PodiumEntry } from './game/HUD';
+import { AwardCeremony } from './game/AwardCeremony';
+import {
+  KIDS_CUP_STORAGE_KEY,
+  KIDS_PRACTICE,
+  KidsCupProgress,
+  KidsLevel,
+  freshKidsProgress,
+  getKidsLevel,
+  kidsOpponentPace,
+  parseKidsProgress,
+  recordKidsResult,
+  selectKidsLevel,
+  serializeKidsProgress,
+} from './game/KidsCup';
 import { ControllerStatus, ControllerType, InputController } from './game/InputController';
-import { CarInput, HandlingMode, PorschePhysics } from './game/PorschePhysics';
+import { CarInput, EASY_TOP_SPEED_MS, HandlingMode, PorschePhysics } from './game/PorschePhysics';
 import { LandmarkMeta, LapTracker, TrackSpline, UpcomingCorner } from './game/TrackSpline';
 import { VisualFX } from './game/VisualFX';
 import { resolveCarContacts } from './game/CarContacts';
@@ -64,6 +78,7 @@ interface OuluPhysicsTelemetry {
 }
 
 interface OuluRaceState {
+  kidsLevel: number | null;
   active: boolean;
   fieldSize: number;
   racePhase: string;
@@ -109,8 +124,14 @@ interface OuluDebugAPI {
   // Race with AI opponents
   setRaceField: (opponents: number) => number;
   getRaceState: () => OuluRaceState;
-  setAutopilot: (enabled: boolean) => boolean;
+  setAutopilot: (enabled: boolean, style?: 'steady' | 'floorIt') => boolean;
   fastForward: (seconds: number) => OuluRaceState;
+  // Kids Cup career (Easy mode)
+  getKidsCup: () => KidsCupProgress;
+  setKidsCup: (progress: Partial<KidsCupProgress> | null) => KidsCupProgress;
+  selectKidsLevel: (level: number) => KidsCupProgress;
+  showCeremony: () => boolean;
+  endCeremony: () => void;
 }
 
 declare global {
@@ -166,6 +187,28 @@ function saveRaceField(count: number): void {
   }
 }
 
+function loadKidsProgress(): KidsCupProgress {
+  try {
+    return parseKidsProgress(localStorage.getItem(KIDS_CUP_STORAGE_KEY));
+  } catch {
+    return freshKidsProgress();
+  }
+}
+
+function saveKidsProgress(p: KidsCupProgress): void {
+  try {
+    localStorage.setItem(KIDS_CUP_STORAGE_KEY, serializeKidsProgress(p));
+  } catch {
+    // Ignore sandbox errors
+  }
+}
+
+function formatRaceTime(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec - m * 60;
+  return `${m}:${s.toFixed(2).padStart(5, '0')}`;
+}
+
 function loadSavedTimeOfDay(): TimeOfDay {
   try {
     return parseTimeOfDay(localStorage.getItem(TIME_OF_DAY_STORAGE_KEY));
@@ -213,7 +256,7 @@ async function bootstrap(): Promise<void> {
   let ghost: GhostCar;
   let visualFX: VisualFX;
 
-  let racePhase: 'menu' | 'countdown' | 'racing' | 'finished' = 'menu';
+  let racePhase: 'menu' | 'countdown' | 'racing' | 'finished' | 'ceremony' = 'menu';
   let countdownTimer = 0;
 
   // Deterministic PhotoCam lock & injected driving controls set via window.__OULU_DEBUG__
@@ -228,7 +271,35 @@ async function bootstrap(): Promise<void> {
   let carContacts = 0;
   let currentPaintHex = PORSCHE_PAINTS[0].hex;
   let playerAutopilot: AIDriver | null = null;
+  let autopilotFloorIt = false;
   let racingLine: number[] = [];
+
+  // Kids Cup career: five levels in Easy (Kids) mode, progress kept in localStorage.
+  let kidsProgress = loadKidsProgress();
+  /** Kids Cup level of the race on track (null in free races / practice). */
+  let raceKidsLevel: KidsLevel | null = null;
+  let lastKidsFinish: KidsFinishInfo | null = null;
+  let ceremonyDelay = -1;
+  let ceremony: AwardCeremony | null = null;
+  const ceremonyFocus = new THREE.Vector3();
+
+  /** Level chosen on the start screen, when Easy (Kids) mode races the Kids Cup. */
+  function selectedKidsLevel(): KidsLevel | null {
+    if (physics?.handlingMode !== 'easy' || kidsProgress.selected === KIDS_PRACTICE) return null;
+    return getKidsLevel(kidsProgress.selected);
+  }
+
+  /** Opponents for the next race: the Kids Cup level in Easy mode, the Race Field choice otherwise. */
+  function effectiveFieldSize(): number {
+    if (physics?.handlingMode === 'easy') return selectedKidsLevel()?.opponents ?? 0;
+    return raceFieldSize;
+  }
+
+  function afterHandlingChange(): void {
+    saveHandlingMode(physics.handlingMode);
+    hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
+    previewGrid();
+  }
 
   const keys = new Set<string>();
   let draggingCam = false;
@@ -238,6 +309,10 @@ async function bootstrap(): Promise<void> {
   const inputController = new InputController({
     onStartOrRestart: () => {
       if (!physics) return;
+      if (racePhase === 'ceremony') {
+        endCeremony();
+        return;
+      }
       hud.hideModal();
       startRace();
     },
@@ -249,8 +324,7 @@ async function bootstrap(): Promise<void> {
     onToggleHandling: () => {
       if (!physics) return;
       physics.toggleHandlingMode();
-      saveHandlingMode(physics.handlingMode);
-      hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
+      afterHandlingChange();
     },
     onCycleGhost: () => {
       if (!ghost) return;
@@ -292,8 +366,7 @@ async function bootstrap(): Promise<void> {
     onToggleHandling: () => {
       if (!physics) return 'Easy (Kids)';
       physics.toggleHandlingMode();
-      saveHandlingMode(physics.handlingMode);
-      hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
+      afterHandlingChange();
       return physics.getHandlingLabel();
     },
     onSelectHandling: (mode) => {
@@ -302,8 +375,7 @@ async function bootstrap(): Promise<void> {
         return mode === 'easy' ? 'Easy (Kids)' : mode === 'track' ? 'GT3 Track' : 'GT3 Sport';
       }
       physics.setHandlingMode(mode);
-      saveHandlingMode(physics.handlingMode);
-      hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
+      afterHandlingChange();
       return physics.getHandlingLabel();
     },
     onResetCar: () => {
@@ -325,6 +397,13 @@ async function bootstrap(): Promise<void> {
     onSunElevation: (deg) => sceneManager.setSunElevationDeg(deg),
     onSelectTimeOfDay: (tod) => applyTimeOfDay(tod),
     onTeleportLandmark: (lm: LandmarkMeta) => handleTeleportLandmark(lm),
+    onSelectKidsLevel: (level) => {
+      kidsProgress = selectKidsLevel(kidsProgress, level);
+      saveKidsProgress(kidsProgress);
+      previewGrid();
+      return kidsProgress;
+    },
+    onCeremonyContinue: () => endCeremony(),
   });
 
   /** Switch golden hour / night, persist it and refresh the start screen. */
@@ -360,6 +439,11 @@ async function bootstrap(): Promise<void> {
   /** Leave race mode (e.g. after a minimap teleport): opponents disappear until the next start. */
   function leaveRaceField(): void {
     director = null;
+    raceKidsLevel = null;
+    lastKidsFinish = null;
+    ceremonyDelay = -1;
+    physics.easyTopSpeedMs = EASY_TOP_SPEED_MS;
+    hud.setRaceTitle('Oulu Street GP');
     activeOpponents = [];
     for (const op of opponents) op.rig.root.visible = false;
     hud.setStandingsVisible(false);
@@ -373,12 +457,19 @@ async function bootstrap(): Promise<void> {
   }
 
   function setupRaceField(): void {
-    const count = Math.min(raceFieldSize, opponents.length);
+    const count = Math.min(effectiveFieldSize(), opponents.length);
     if (count <= 0) {
       leaveRaceField();
       physics.resetToStart();
+      if (physics.handlingMode === 'easy') hud.setRaceTitle('Kids Cup • Practice');
       return;
     }
+    raceKidsLevel = selectedKidsLevel();
+    lastKidsFinish = null;
+    ceremonyDelay = -1;
+    const topSpeed = raceKidsLevel?.topSpeedMs ?? EASY_TOP_SPEED_MS;
+    physics.easyTopSpeedMs = topSpeed;
+    hud.setRaceTitle(raceKidsLevel ? `Kids Cup • Level ${raceKidsLevel.level}` : 'Oulu Street GP');
     applyOpponentPaints();
     activeOpponents = opponents.slice(0, count);
     for (const op of opponents) op.rig.root.visible = activeOpponents.includes(op);
@@ -389,9 +480,10 @@ async function bootstrap(): Promise<void> {
     physics.resetToGrid(playerSlot.backM, playerSlot.lateralM);
     activeOpponents.forEach((op, i) => {
       op.physics.setHandlingMode(physics.handlingMode);
+      op.physics.easyTopSpeedMs = topSpeed;
       op.physics.resetToGrid(grid[i].backM, grid[i].lateralM);
       op.physics.step(0, IDLE_INPUT, false);
-      op.driver.paceScale = handlingPaceScale(physics.handlingMode);
+      op.driver.paceScale = raceKidsLevel ? raceKidsLevel.pace : handlingPaceScale(physics.handlingMode);
       op.driver.reset();
       op.braking = false;
       syncRigFromPhysics(op.rig, op.physics);
@@ -410,6 +502,7 @@ async function bootstrap(): Promise<void> {
   }
 
   function startRace(immediate = false): void {
+    if (ceremony?.active) stopCeremony();
     audio.init();
     debugPhotoCam = null;
     if (cameraRig.photoMode) {
@@ -471,7 +564,9 @@ async function bootstrap(): Promise<void> {
       return debugControlInput;
     }
     if (playerAutopilot && racePhase === 'racing') {
-      return playerAutopilot.computeInput(dt, buildTraffic(), director?.raceTime ?? lapTracker.lapTime);
+      const ai = playerAutopilot.computeInput(dt, buildTraffic(), director?.raceTime ?? lapTracker.lapTime);
+      // 'floorIt' QA style drives like a kid: throttle pinned, Easy assists handle the corners.
+      return autopilotFloorIt ? { ...ai, throttle: 1, brake: 0 } : ai;
     }
     return polled;
   }
@@ -562,8 +657,7 @@ async function bootstrap(): Promise<void> {
       hud.setCameraLabel(cameraRig.getLabel());
     } else if (e.code === 'KeyV' && physics && !cameraRig.photoMode) {
       physics.toggleHandlingMode();
-      saveHandlingMode(physics.handlingMode);
-      hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
+      afterHandlingChange();
     } else if (e.code === 'KeyP' && physics) {
       togglePhotoMode();
     } else if (e.code === 'KeyG' && ghost) {
@@ -576,6 +670,8 @@ async function bootstrap(): Promise<void> {
       visualFX?.reset();
     } else if (e.code === 'KeyM') {
       hud.setAudioMuted(audio.toggleMute());
+    } else if (e.code === 'Enter' && physics && racePhase === 'ceremony') {
+      endCeremony();
     } else if (e.code === 'Enter' && physics && (racePhase === 'menu' || racePhase === 'finished')) {
       hud.hideModal();
       startRace();
@@ -616,6 +712,7 @@ async function bootstrap(): Promise<void> {
   hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
   hud.setControllerStatus(inputController.getStatus());
   hud.setRaceField(raceFieldSize);
+  hud.setKidsCup(kidsProgress);
   nightLights = new NightLights(sceneManager.scene, track.meta.props.lamps, { maxCars: 1 + opponents.length });
   nightLights.patchScene(sceneManager.scene);
   nightCars.push({ rig: carRig, active: true, braking: false });
@@ -825,8 +922,7 @@ async function bootstrap(): Promise<void> {
 
     setHandlingMode: (mode: HandlingMode) => {
       const next = physics.setHandlingMode(mode);
-      saveHandlingMode(physics.handlingMode);
-      hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
+      afterHandlingChange();
       return next;
     },
 
@@ -923,13 +1019,36 @@ async function bootstrap(): Promise<void> {
 
     getRaceState: () => getRaceState(),
 
-    setAutopilot: (enabled: boolean) => {
+    setAutopilot: (enabled: boolean, style: 'steady' | 'floorIt' = 'steady') => {
+      autopilotFloorIt = enabled && style === 'floorIt';
       playerAutopilot = enabled
         ? new AIDriver('player', track, physics, { skill: 0.97, laneBias: 0, aggression: 0.7, seed: 7 }, racingLine)
         : null;
       playerAutopilot?.reset();
       return playerAutopilot !== null;
     },
+
+    getKidsCup: () => kidsProgress,
+
+    setKidsCup: (progress: Partial<KidsCupProgress> | null) => {
+      kidsProgress = progress ? parseKidsProgress(JSON.stringify({ ...kidsProgress, ...progress })) : freshKidsProgress();
+      saveKidsProgress(kidsProgress);
+      hud.setKidsCup(kidsProgress);
+      previewGrid();
+      return kidsProgress;
+    },
+
+    selectKidsLevel: (level: number) => {
+      kidsProgress = selectKidsLevel(kidsProgress, level);
+      saveKidsProgress(kidsProgress);
+      hud.setKidsCup(kidsProgress);
+      previewGrid();
+      return kidsProgress;
+    },
+
+    showCeremony: () => startCeremony(),
+
+    endCeremony: () => endCeremony(),
 
     fastForward: (seconds: number) => {
       // Deterministic headless simulation at 60 Hz (no rendering), for QA of full races.
@@ -944,6 +1063,7 @@ async function bootstrap(): Promise<void> {
   function getRaceState(): OuluRaceState {
     const standings = director?.getStandings() ?? [];
     return {
+      kidsLevel: raceKidsLevel?.level ?? null,
       active: director !== null,
       fieldSize: activeOpponents.length + 1,
       racePhase,
@@ -989,7 +1109,12 @@ async function bootstrap(): Promise<void> {
     for (const op of activeOpponents) {
       if (op.physics.handlingMode !== physics.handlingMode) op.physics.setHandlingMode(physics.handlingMode);
       let pace = basePace;
-      if (physics.handlingMode === 'easy' && racePhase === 'racing') {
+      if (raceKidsLevel && physics.handlingMode === 'easy') {
+        // Kids Cup: level pace; rivals wait less (and push harder) on every level.
+        pace = racePhase === 'racing'
+          ? kidsOpponentPace(raceKidsLevel, director.getProgress(op.id) - playerProgress)
+          : raceKidsLevel.pace;
+      } else if (physics.handlingMode === 'easy' && racePhase === 'racing') {
         // Easy (Kids): gentle catch-up so the pack stays within reach.
         const gapM = director.getProgress(op.id) - playerProgress;
         pace *= 1 + THREE.MathUtils.clamp(-gapM / 2500, -0.06, 0.03);
@@ -1012,14 +1137,94 @@ async function bootstrap(): Promise<void> {
     const sById: Record<string, number> = { player: physics.trackSample.s };
     for (const op of activeOpponents) sById[op.id] = op.physics.trackSample.s;
     const justFinished = director.update(dt, sById, aiDriving);
-    if (racePhase === 'finished' && justFinished.length > 0) {
-      hud.showRaceFinishModal(director.getStandings(), lapTracker.bestLap, lapTracker.totalLaps);
+    if (racePhase === 'finished' && justFinished.length > 0 && ceremonyDelay < 0) {
+      hud.showRaceFinishModal(director.getStandings(), lapTracker.bestLap, lapTracker.totalLaps, lastKidsFinish);
     }
 
     for (const op of activeOpponents) {
       syncRigFromPhysics(op.rig, op.physics);
       setTaillights(op.rig, op.braking, timeOfDay === 'night');
     }
+  }
+
+  /** Kids Cup champion: podium with the winner and the next two finishers, trophy, confetti, fireworks. */
+  function startCeremony(): boolean {
+    if (!director) return false;
+    ceremonyDelay = -1;
+    if (cameraRig.photoMode) {
+      cameraRig.photoMode = false;
+      hud.setPhotoMode(false);
+    }
+    ceremony ??= new AwardCeremony(sceneManager.scene);
+    ceremony.onBurst = () => audio.playFireworkPop();
+    const standings = director.getStandings();
+    const rigFor = (id: string): CarRig | null =>
+      id === 'player' ? carRig : opponents.find((op) => op.id === id)?.rig ?? null;
+    const top = standings.slice(0, 3);
+    for (const op of opponents) op.rig.root.visible = false;
+    ghost.root.visible = false;
+    visualFX.reset();
+
+    // Podium sits on the start straight a little past the line, its front facing back down the road.
+    let idx = 0;
+    while (idx < track.count - 1 && track.distances[idx] < 32) idx++;
+    const center = track.points[idx].clone();
+    center.y = track.projectPoint(center, idx).elevation;
+    const tang = track.tangents[idx];
+    ceremony.start(center, Math.atan2(-tang.x, -tang.z), top.map((r) => rigFor(r.id)), timeOfDay === 'night');
+    for (const r of top) {
+      const rig = rigFor(r.id);
+      if (rig) setTaillights(rig, false, timeOfDay === 'night');
+    }
+    racePhase = 'ceremony';
+    audio.playFanfare();
+    const podium: PodiumEntry[] = top.map((r) => ({
+      name: r.isPlayer ? 'You' : r.name,
+      color: r.color,
+      time: r.finishTime !== null ? formatRaceTime(r.finishTime) : '',
+    }));
+    hud.hideModal();
+    hud.showCeremony(podium);
+    return true;
+  }
+
+  function stopCeremony(): void {
+    if (!ceremony?.active) return;
+    ceremony.stop();
+    hud.hideCeremony();
+  }
+
+  /** Leave the ceremony back to the start screen, cars lined up for the next race. */
+  function endCeremony(): void {
+    if (racePhase !== 'ceremony') return;
+    stopCeremony();
+    racePhase = 'finished';
+    const finish = lastKidsFinish;
+    const standings = director?.getStandings() ?? null;
+    previewGrid();
+    if (standings && finish) {
+      hud.showRaceFinishModal(standings, lapTracker.bestLap, lapTracker.totalLaps, finish);
+    } else {
+      hud.setReady();
+      hud.hideModal();
+    }
+  }
+
+  function tickCeremony(dt: number, now: number, render: boolean): void {
+    if (!ceremony) return;
+    ceremony.update(dt, sceneManager.camera);
+    if (!render) return;
+    sceneManager.updateEnvironment(now * 0.001, ceremony.getFocus(ceremonyFocus), false);
+    if (nightLights?.isEnabled()) {
+      nightCars[0].braking = false;
+      for (let i = 0; i < opponents.length; i++) {
+        nightCars[i + 1].active = opponents[i].rig.root.visible;
+        nightCars[i + 1].braking = false;
+      }
+      nightLights.update(dt, sceneManager.camera, window.innerHeight * sceneManager.renderer.getPixelRatio(), nightCars);
+    }
+    audio.update(900, 0, 1, 0, 0, false);
+    sceneManager.render();
   }
 
   function frame(now: number): void {
@@ -1033,6 +1238,14 @@ async function bootstrap(): Promise<void> {
   }
 
   function tick(dt: number, now: number, render: boolean): void {
+    if (racePhase === 'ceremony' && ceremony) {
+      tickCeremony(dt, now, render);
+      return;
+    }
+    if (ceremonyDelay >= 0 && racePhase === 'finished') {
+      ceremonyDelay -= dt;
+      if (ceremonyDelay < 0 && startCeremony()) return;
+    }
     const inPhotoMode = cameraRig.photoMode;
 
     let countdownLabel = '';
@@ -1113,7 +1326,19 @@ async function bootstrap(): Promise<void> {
       racePhase = 'finished';
       if (director) {
         director.markFinished('player');
-        hud.showRaceFinishModal(director.getStandings(), lapTracker.bestLap, lapTracker.totalLaps);
+        const standings = director.getStandings();
+        if (raceKidsLevel && physics.handlingMode === 'easy') {
+          const outcome = recordKidsResult(kidsProgress, raceKidsLevel.level, director.getPlayerPosition());
+          kidsProgress = outcome.progress;
+          saveKidsProgress(kidsProgress);
+          hud.setKidsCup(kidsProgress);
+          lastKidsFinish = { level: raceKidsLevel.level, outcome };
+          // Winning the final level: a short victory lap of cheering, then the award ceremony.
+          if (outcome.becameChampion) ceremonyDelay = 2.2;
+        }
+        if (ceremonyDelay < 0) {
+          hud.showRaceFinishModal(standings, lapTracker.bestLap, lapTracker.totalLaps, lastKidsFinish);
+        }
       } else {
         hud.showFinishModal(lapTracker.bestLap, lapTracker.totalLaps);
       }

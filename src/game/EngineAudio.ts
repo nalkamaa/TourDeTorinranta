@@ -599,6 +599,90 @@ export class EngineAudio {
     this.prevThrottle = rawThrottle;
   }
 
+  /** Victory fanfare (brass-style synth chords) with a crowd cheer, for the award ceremony. */
+  playFanfare(): void {
+    if (!this.ctx || !this.compressor) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.05;
+    const bus = ctx.createGain();
+    bus.gain.value = 0.5;
+    bus.connect(this.compressor);
+
+    const note = (freqs: number[], start: number, dur: number, vol = 0.22) => {
+      for (const f of freqs) {
+        for (const detune of [-6, 6]) {
+          const osc = ctx.createOscillator();
+          osc.type = 'sawtooth';
+          osc.frequency.value = f;
+          osc.detune.value = detune;
+          const lp = ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.Q.value = 1.2;
+          lp.frequency.setValueAtTime(600, t0 + start);
+          lp.frequency.linearRampToValueAtTime(2600, t0 + start + 0.08);
+          lp.frequency.exponentialRampToValueAtTime(1400, t0 + start + dur);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0001, t0 + start);
+          g.gain.exponentialRampToValueAtTime(vol / freqs.length, t0 + start + 0.04);
+          g.gain.setValueAtTime(vol / freqs.length, t0 + start + dur * 0.75);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + start + dur);
+          osc.connect(lp).connect(g).connect(bus);
+          osc.start(t0 + start);
+          osc.stop(t0 + start + dur + 0.05);
+        }
+      }
+    };
+    // C major fanfare: G-C-E-G ... C chord, ending on a big C major chord.
+    const C4 = 261.63, E4 = 329.63, G4 = 392.0, C5 = 523.25, E5 = 659.25, G5 = 783.99, A4 = 440.0, F4 = 349.23;
+    note([G4], 0.0, 0.18);
+    note([C5], 0.2, 0.18);
+    note([E5], 0.4, 0.18);
+    note([G5], 0.6, 0.5);
+    note([E5], 1.12, 0.16);
+    note([G5], 1.3, 0.9);
+    note([F4, A4, C5], 2.3, 0.45, 0.28);
+    note([G4, C5, E5], 2.8, 0.45, 0.28);
+    note([C4, E4, G4, C5, E5, G5], 3.3, 2.2, 0.34);
+
+    // Crowd cheer: band-passed noise swelling in and out.
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1500;
+      bp.Q.value = 0.6;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.16, t0 + 1.2);
+      g.gain.setValueAtTime(0.16, t0 + 4.5);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 8.5);
+      src.connect(bp).connect(g).connect(bus);
+      src.start(t0);
+      src.stop(t0 + 8.6);
+    }
+  }
+
+  /** Short firework crackle. */
+  playFireworkPop(): void {
+    if (!this.ctx || !this.compressor || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.playbackRate.value = 0.6 + Math.random() * 0.5;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 900 + Math.random() * 1200;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.22, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.45);
+    src.connect(lp).connect(g).connect(this.compressor);
+    src.start(t0, Math.random() * 0.5);
+    src.stop(t0 + 0.5);
+  }
+
   toggleMute(): boolean {
     this.muted = !this.muted;
     if (this.master && this.ctx) {

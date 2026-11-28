@@ -46,7 +46,7 @@ export interface WheelActionCallbacks {
 }
 
 export interface InputPollContext {
-  racePhase: 'menu' | 'countdown' | 'racing' | 'finished';
+  racePhase: 'menu' | 'countdown' | 'racing' | 'finished' | 'ceremony';
   inPhotoMode: boolean;
 }
 
@@ -359,7 +359,7 @@ export class InputController {
       dpadRight: boolean;
     }
   ): CarInput {
-    const inModal = ctx.racePhase === 'menu' || ctx.racePhase === 'finished';
+    const inModal = ctx.racePhase === 'menu' || ctx.racePhase === 'finished' || ctx.racePhase === 'ceremony';
 
     // Edge-triggered Start or A (on modal) to launch / restart race
     if (inModal && ((btns.start && !this.prevStartBtn) || (btns.a && !this.prevABtn))) {

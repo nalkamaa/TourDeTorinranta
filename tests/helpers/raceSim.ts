@@ -4,6 +4,7 @@ import { CarInput, HandlingMode, PorschePhysics } from '../../src/game/PorschePh
 import { AIDriver, DriverPersonality, TrafficCar, buildRacingLine, handlingPaceScale } from '../../src/game/RaceAI';
 import { RaceDirector, buildGrid } from '../../src/game/RaceDirector';
 import { TrackMeta, TrackSpline } from '../../src/game/TrackSpline';
+import { KidsLevel, kidsOpponentPace } from '../../src/game/KidsCup';
 import ouluTrackMeta from '../../public/track_meta.json';
 
 export const IDLE: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
@@ -18,6 +19,13 @@ export interface SimCar {
   physics: PorschePhysics;
   driver: AIDriver;
   recoveries: number;
+}
+
+export interface RaceOptions {
+  /** Race a Kids Cup level (Easy mode): rival count, pace, rubber-band and top speed from the level. */
+  kidsLevel?: KidsLevel;
+  /** Override the player's controls (e.g. a kid who keeps the throttle floored). */
+  playerInput?: (aiInput: CarInput, car: PorschePhysics) => CarInput;
 }
 
 export interface RaceResult {
@@ -38,8 +46,14 @@ export function simulateRace(
   opponents: number,
   playerPersonality: DriverPersonality = { skill: 0.95, laneBias: 0, aggression: 0.7, seed: 7 },
   maxSeconds = 320,
-  dt = 1 / 60
+  dt = 1 / 60,
+  options: RaceOptions = {}
 ): RaceResult {
+  const kids = options.kidsLevel;
+  if (kids) {
+    mode = 'easy';
+    opponents = kids.opponents;
+  }
   const line = buildRacingLine(track);
   const grid = buildGrid(opponents + 1);
   const defs = [
@@ -49,10 +63,11 @@ export function simulateRace(
   const cars: SimCar[] = defs.map((d) => {
     const physics = new PorschePhysics(track);
     physics.setHandlingMode(mode);
+    if (kids) physics.easyTopSpeedMs = kids.topSpeedMs;
     physics.resetToGrid(d.slot.backM, d.slot.lateralM);
     physics.step(0, IDLE, false);
     const driver = new AIDriver(d.id, track, physics, d.personality, line);
-    driver.paceScale = d.id === 'player' ? 1 : handlingPaceScale(mode);
+    driver.paceScale = d.id === 'player' ? 1 : kids ? kids.pace : handlingPaceScale(mode);
     driver.reset();
     return { id: d.id, physics, driver, recoveries: 0 };
   });
@@ -77,7 +92,11 @@ export function simulateRace(
       speedMs: Math.hypot(c.physics.velocity.x, c.physics.velocity.z),
     }));
     for (const c of cars) {
-      const input = c.driver.computeInput(dt, traffic, director.raceTime);
+      if (kids && c.id !== 'player') {
+        c.driver.paceScale = kidsOpponentPace(kids, director.getProgress(c.id) - director.getProgress('player'));
+      }
+      let input = c.driver.computeInput(dt, traffic, director.raceTime);
+      if (c.id === 'player' && options.playerInput) input = options.playerInput(input, c.physics);
       if (c.driver.debug.mode === 'recover') c.recoveries++;
       c.physics.step(dt, input, true);
     }
