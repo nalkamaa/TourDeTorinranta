@@ -1,0 +1,20 @@
+{
+  "name": "oulu-race",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "build:assets": "\"C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe\" --background --python blender/build_track_and_city.py && \"C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe\" --background --python blender/build_landmarks.py && \"C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe\" --background --python blender/build_porsche911.py"
+  },
+  "dependencies": {
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.175.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}

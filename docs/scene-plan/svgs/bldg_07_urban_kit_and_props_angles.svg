@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="820" viewBox="0 0 1200 820">
+  <title>OULU MODULAR URBAN KIT, TRACK CROSS-SECTION &amp;amp; INSTANCED PROPS</title>
+  <defs>
+    <linearGradient id="trackGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ffae42"/>
+      <stop offset="50%" stop-color="#ff6b4a"/>
+      <stop offset="100%" stop-color="#ffae42"/>
+    </linearGradient>
+    <linearGradient id="sunGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffd27d" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ff6b4a" stop-opacity="0.0"/>
+    </linearGradient>
+    <marker id="arrowAmber" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#ffae42"/>
+    </marker>
+    <marker id="arrowCyan" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#5ce1e6"/>
+    </marker>
+    <marker id="arrowDim" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+      <path d="M0,0.5 L6,3 L0,5.5 Z" fill="#9fb0cc"/>
+    </marker>
+    <pattern id="gridPattern" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1b2436" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="820" fill="#0d111a"/>
+  <rect width="1200" height="820" fill="url(#gridPattern)"/>
+  <rect x="20" y="16" width="1160" height="58" rx="10" fill="#111726" stroke="#ffae42" stroke-opacity="0.5"/>
+  <text x="36" y="40" fill="#ffae42" font-family="Inter,sans-serif" font-size="11" font-weight="800" letter-spacing="1.4">CORRIDOR ARCHITECTURE • 60 FPS INSTANCING &amp;amp; MATERIAL BUDGET SPEC</text>
+  <text x="36" y="62" fill="#fff4e2" font-family="Inter,sans-serif" font-size="18" font-weight="800">OULU MODULAR URBAN KIT, TRACK CROSS-SECTION &amp;amp; INSTANCED PROPS</text>
+  <text x="1164" y="52" text-anchor="end" fill="#5ce1e6" font-family="JetBrains Mono,monospace" font-size="11" font-weight="700">Road: 12.0 m | Sidewalk: 2.4 m | Barriers: ±6.65 m | Total Scene: &amp;lt; 65k Tris</text>
+  <rect x="20" y="86" width="572" height="348" rx="10" fill="#111826" stroke="#2d3b55" stroke-width="1.3"/>
+  <rect x="20" y="86" width="572" height="28" rx="10" fill="#172236"/>
+  <text x="34" y="104" fill="#ffd27d" font-family="JetBrains Mono,monospace" font-size="10.5" font-weight="700">PANEL A • REAL OSM FOOTPRINT &amp; SUNSET ORIENTATION</text>
+  <rect x="608" y="86" width="572" height="348" rx="10" fill="#111826" stroke="#2d3b55" stroke-width="1.3"/>
+  <rect x="608" y="86" width="572" height="28" rx="10" fill="#172236"/>
+  <text x="622" y="104" fill="#ffd27d" font-family="JetBrains Mono,monospace" font-size="10.5" font-weight="700">PANEL B • PRIMARY TRACK-FACING ELEVATION</text>
+  <rect x="20" y="448" width="572" height="352" rx="10" fill="#111826" stroke="#2d3b55" stroke-width="1.3"/>
+  <rect x="20" y="448" width="572" height="28" rx="10" fill="#172236"/>
+  <text x="34" y="466" fill="#ffd27d" font-family="JetBrains Mono,monospace" font-size="10.5" font-weight="700">PANEL C • SECONDARY APPROACH ELEVATION</text>
+  <rect x="608" y="448" width="572" height="352" rx="10" fill="#111826" stroke="#2d3b55" stroke-width="1.3"/>
+  <rect x="608" y="448" width="572" height="28" rx="10" fill="#172236"/>
+  <text x="622" y="466" fill="#ffd27d" font-family="JetBrains Mono,monospace" font-size="10.5" font-weight="700">PANEL D • ARCHITECTURAL SECTION / DETAIL SPEC</text>
+  <g transform="translate(20, 116)">
+    <line x1="16" y1="274" x2="556" y2="274" stroke="#5ce1e6" stroke-width="1.4"/>
+    
+      <rect x="40" y="164" width="102" height="110" fill="#d9b06b" stroke="#fff4e2" stroke-width="1.2"/>
+      <rect x="54" y="186" width="74" height="14" fill="#ffb85c" opacity="0.85"/>
+      <rect x="54" y="212" width="74" height="14" fill="#ffb85c" opacity="0.85"/>
+      <text x="91" y="294" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono,monospace" font-size="9.5">19c Ochre</text>
+    
+      <rect x="170" y="148" width="102" height="126" fill="#a4563d" stroke="#fff4e2" stroke-width="1.2"/>
+      <rect x="184" y="170" width="74" height="14" fill="#ffb85c" opacity="0.85"/>
+      <rect x="184" y="196" width="74" height="14" fill="#ffb85c" opacity="0.85"/>
+      <text x="221" y="294" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono,monospace" font-size="9.5">Red Brick</text>
+    
+      <rect x="300" y="136" width="102" height="138" fill="#dad3c4" stroke="#fff4e2" stroke-width="1.2"/>
+      <rect x="314" y="158" width="74" height="14" fill="#ffb85c" opacity="0.85"/>
+      <rect x="314" y="184" width="74" height="14" fill="#ffb85c" opacity="0.85"/>
+      <text x="351" y="294" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono,monospace" font-size="9.5">Functionalist</text>
+    
+      <rect x="430" y="122" width="102" height="152" fill="#47576b" stroke="#fff4e2" stroke-width="1.2"/>
+      <rect x="444" y="144" width="74" height="14" fill="#ffb85c" opacity="0.85"/>
+      <rect x="444" y="170" width="74" height="14" fill="#ffb85c" opacity="0.85"/>
+      <text x="481" y="294" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono,monospace" font-size="9.5">Modern Glass</text>
+    
+  </g>
+  <g transform="translate(608, 116)">
+    <!-- 12m Road + Curbs + Barriers Cross-Section -->
+    <rect x="40" y="206" width="76" height="36" fill="#57534e" stroke="#cbd5e1"/>
+    <rect x="116" y="216" width="340" height="26" fill="#23262e" stroke="#9fb0cc"/>
+    <rect x="456" y="206" width="76" height="36" fill="#57534e" stroke="#cbd5e1"/>
+    <!-- Jersey barriers -->
+    <rect x="96" y="174" width="16" height="32" fill="#8b8882" stroke="#fff"/>
+    <rect x="460" y="174" width="16" height="32" fill="#8b8882" stroke="#fff"/>
+    <line x1="116" y1="256" x2="456" y2="256" stroke="#ffae42" stroke-width="1.8" marker-end="url(#arrowAmber)"/>
+    <text x="286" y="274" text-anchor="middle" fill="#ffd27d" font-family="JetBrains Mono,monospace" font-size="11" font-weight="700">12.0 m ASPHALT (halfWidth = 6.0 m)</text>
+    <text x="286" y="156" text-anchor="middle" fill="#cbd5e1" font-family="Inter,sans-serif" font-size="11">Barriers at ±6.65 m • Physics Clamp at ±4.95 m • Sidewalk +0.14 m</text>
+  </g>
+  <g transform="translate(20, 478)">
+    <line x1="30" y1="276" x2="542" y2="276" stroke="#5ce1e6" stroke-width="1.4"/>
+    <rect x="96" y="104" width="18" height="172" fill="#2d323c" stroke="#9fb0cc"/>
+    <rect x="458" y="104" width="18" height="172" fill="#2d323c" stroke="#9fb0cc"/>
+    <rect x="86" y="96" width="400" height="32" fill="#e0471f" stroke="#fff4e2" stroke-width="1.4"/>
+    <circle cx="210" cy="138" r="7" fill="#ffae42" stroke="#fff"/><circle cx="248" cy="138" r="7" fill="#ffae42" stroke="#fff"/><circle cx="286" cy="138" r="7" fill="#ffae42" stroke="#fff"/><circle cx="324" cy="138" r="7" fill="#ffae42" stroke="#fff"/><circle cx="362" cy="138" r="7" fill="#ffae42" stroke="#fff"/>
+    <text x="286" y="116" text-anchor="middle" fill="#ffffff" font-family="Inter,sans-serif" font-size="12" font-weight="800">OULU STREET GP • KAUPPATORI START</text>
+    <text x="286" y="302" text-anchor="middle" fill="#cbd5e1" font-family="Inter,sans-serif" font-size="11">Start/Finish Steel Truss Gantry (15.2 m span, 5.7 m clearance)</text>
+  </g>
+  <g transform="translate(608, 478)">
+    <line x1="20" y1="276" x2="552" y2="276" stroke="#5ce1e6" stroke-width="1.4"/>
+    <!-- Birch Tree -->
+    <rect x="112" y="180" width="12" height="96" fill="#d4cfc7"/>
+    <circle cx="118" cy="144" r="44" fill="#637d32" stroke="#a3be68" stroke-width="1.4"/>
+    <text x="118" y="298" text-anchor="middle" fill="#ffd27d" font-family="JetBrains Mono,monospace" font-size="10">Prop_Tree (149x)</text>
+    <!-- Streetlamp -->
+    <rect x="282" y="92" width="8" height="184" fill="#323741"/>
+    <rect x="282" y="92" width="48" height="8" fill="#323741"/>
+    <rect x="312" y="100" width="18" height="7" fill="#ffbe55"/>
+    <text x="295" y="298" text-anchor="middle" fill="#ffd27d" font-family="JetBrains Mono,monospace" font-size="10">Prop_Lamp (92x)</text>
+    <!-- Bollard -->
+    <rect x="446" y="230" width="16" height="46" fill="#3a3028" stroke="#9fb0cc"/>
+    <text x="454" y="298" text-anchor="middle" fill="#ffd27d" font-family="JetBrains Mono,monospace" font-size="10">Prop_Bollard (28x)</text>
+  </g>
+</svg>

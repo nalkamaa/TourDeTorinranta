@@ -1,0 +1,848 @@
+import * as THREE from 'three';
+import { TrackSample, TrackSpline } from './TrackSpline';
+
+export type HandlingMode = 'easy' | 'sport' | 'track';
+export type InputSource = 'keyboard' | 'wheel';
+
+export interface CarInput {
+  throttle: number; // 0..1
+  brake: number; // 0..1
+  steer: number; // -1 (right) .. +1 (left)
+  handbrake: boolean;
+  isAnalog?: boolean; // true when coming from analog device (wheel / stick)
+  inputSource?: InputSource; // 'keyboard' | 'wheel'
+}
+
+export interface CarTelemetry {
+  speedKmh: number;
+  speedMs: number;
+  rpm: number;
+  gear: number;
+  braking: boolean;
+  tireSlip: number;
+  trackSample: TrackSample;
+  yawRateDeg: number;
+  slipAngleDeg: number;
+  lateralG: number;
+  longG: number;
+  steerInput: number;
+  steerAngleDeg: number;
+  escActive: boolean;
+  wallContact: boolean;
+  wallHits: number;
+  wallImpact: number;
+  handlingMode: HandlingMode;
+}
+
+const GRAVITY = 9.81;
+
+/**
+ * C1-continuous Pacejka-inspired lateral tire grip curve.
+ * Rises smoothly to peakGrip at |alpha| = peakAlpha, then eases gently
+ * to slideRatio * peakGrip so breakaway is progressive and catchable.
+ */
+function evalTireLateralForce(
+  alpha: number,
+  peakAlpha: number,
+  peakForce: number,
+  slideRatio: number
+): number {
+  const absAlpha = Math.abs(alpha);
+  if (absAlpha < 1e-6) return 0;
+  const x = absAlpha / peakAlpha;
+  let norm: number;
+  if (x <= 1.0) {
+    norm = Math.sin(x * (Math.PI * 0.5));
+  } else {
+    const excess = x - 1.0;
+    norm = slideRatio + (1.0 - slideRatio) * Math.exp(-0.42 * excess * excess);
+  }
+  return Math.sign(alpha) * norm * peakForce;
+}
+
+function shortAngleDiff(from: number, to: number): number {
+  return Math.atan2(Math.sin(to - from), Math.cos(to - from));
+}
+
+export class PorschePhysics {
+  // Public interpolated render pose (jitter-free at 60/120/144Hz)
+  readonly position = new THREE.Vector3();
+  readonly velocity = new THREE.Vector3();
+  yaw = 0;
+  yawRate = 0;
+
+  // Visual body attitude & steering
+  pitch = 0;
+  roll = 0;
+  steerAngle = 0; // front wheel angle in radians (+ left, - right)
+  steerInput = 0; // filtered normalized driver steering (-1..+1)
+  wheelSpin = 0;
+
+  // Drivetrain & telemetry state
+  rpm = 1200;
+  gear = 1;
+  tireSlip = 0;
+  braking = false;
+  lateralG = 0;
+  longG = 0;
+  slipAngleDeg = 0;
+  escActive = false;
+  wallContact = false;
+  wallHits = 0;
+  wallImpact = 0;
+  handlingMode: HandlingMode = 'easy';
+
+  // Exact physics simulation state for fixed-step interpolation
+  private readonly simPosition = new THREE.Vector3();
+  private readonly prevPosition = new THREE.Vector3();
+  private simYaw = 0;
+  private prevYaw = 0;
+
+  // Smooth pedal & assist states
+  private smoothThrottle = 0;
+  private smoothBrake = 0;
+  private stopHoldTimer = 0;
+  private wallHitCooldown = 0;
+  private prevLongAccel = 0;
+  private prevGear = 1;
+  private shiftBlipTimer = 0;
+
+  private trackHintIdx = 0;
+  private lastSample: TrackSample;
+  private accumulator = 0;
+  private readonly fixedDt = 1 / 120;
+
+  // 992 Porsche 911 GT3 physical parameters
+  private readonly mass = 1435;
+  private readonly lf = 1.32; // CG to front axle (46.3% front weight)
+  private readonly lr = 1.14; // CG to rear axle (53.7% rear weight)
+  private readonly wheelbase = 2.46; // lf + lr
+  private readonly cgHeight = 0.44;
+  private readonly iz = 2180; // yaw inertia (kg*m^2)
+  private readonly wheelRadius = 0.34;
+  private readonly gearTopSpeeds = [17.8, 27.5, 37.5, 47.5, 57.5, 67.5];
+
+  constructor(private readonly track: TrackSpline) {
+    this.lastSample = this.track.projectPoint(new THREE.Vector3(), 0);
+    this.resetToStart();
+  }
+
+  get maxLateralOffset(): number {
+    return this.track.halfWidth - 1.02;
+  }
+
+  setHandlingMode(mode: HandlingMode): HandlingMode {
+    this.handlingMode = mode;
+    return this.handlingMode;
+  }
+
+  toggleHandlingMode(): HandlingMode {
+    if (this.handlingMode === 'easy') {
+      this.handlingMode = 'sport';
+    } else if (this.handlingMode === 'sport') {
+      this.handlingMode = 'track';
+    } else {
+      this.handlingMode = 'easy';
+    }
+    return this.handlingMode;
+  }
+
+  getHandlingLabel(): string {
+    if (this.handlingMode === 'easy') return 'Easy (Kids)';
+    if (this.handlingMode === 'sport') return 'GT3 Sport';
+    return 'GT3 Track';
+  }
+
+  resetTelemetryCounters(): void {
+    this.wallHits = 0;
+    this.wallContact = false;
+    this.wallImpact = 0;
+    this.wallHitCooldown = 0;
+  }
+
+  private clearDynamicState(sample: TrackSample): void {
+    this.velocity.set(0, 0, 0);
+    this.yawRate = 0;
+    this.pitch = 0;
+    this.roll = 0;
+    this.steerAngle = 0;
+    this.steerInput = 0;
+    this.smoothThrottle = 0;
+    this.smoothBrake = 0;
+    this.stopHoldTimer = 0;
+    this.rpm = 1200;
+    this.gear = 1;
+    this.prevGear = 1;
+    this.shiftBlipTimer = 0;
+    this.tireSlip = 0;
+    this.braking = false;
+    this.lateralG = 0;
+    this.longG = 0;
+    this.prevLongAccel = 0;
+    this.slipAngleDeg = 0;
+    this.escActive = false;
+    this.wallContact = false;
+    this.wallImpact = 0;
+    this.wallHitCooldown = 0;
+    this.accumulator = 0;
+    this.trackHintIdx = sample.index;
+    this.lastSample = sample;
+  }
+
+  private syncRenderPose(): void {
+    this.prevPosition.copy(this.simPosition);
+    this.position.copy(this.simPosition);
+    this.prevYaw = this.simYaw;
+    this.yaw = this.simYaw;
+  }
+
+  resetToStart(): void {
+    const startPt = this.track.points[0];
+    const tang = this.track.tangents[0];
+    this.simPosition.copy(startPt).addScaledVector(tang, -7.0);
+    this.simYaw = Math.atan2(-tang.x, -tang.z);
+    this.wheelSpin = 0;
+    this.wallHits = 0;
+    const sample = this.track.projectPoint(this.simPosition, 0);
+    this.simPosition.y = sample.elevation;
+    this.syncRenderPose();
+    this.clearDynamicState(sample);
+  }
+
+  resetToNearestTrack(): void {
+    const sample = this.track.projectPoint(this.simPosition, this.trackHintIdx);
+    this.simPosition.copy(sample.center);
+    this.simPosition.y = sample.elevation;
+    this.simYaw = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+    this.syncRenderPose();
+    this.clearDynamicState(sample);
+  }
+
+  teleportToTrackIndex(idx: number): TrackSample {
+    return this.setPose(idx, 0, 0, 0);
+  }
+
+  /**
+   * Deterministically place the car at a track index with optional lateral offset (m),
+   * yaw offset relative to track tangent (rad, + left), and forward speed (m/s).
+   */
+  setPose(idx: number, lateralOffset = 0, yawOffsetRad = 0, speedMs = 0): TrackSample {
+    const safeIdx = ((Math.round(idx) % this.track.count) + this.track.count) % this.track.count;
+    const pt = this.track.points[safeIdx];
+    const tang = this.track.tangents[safeIdx];
+    const right = this.track.rights[safeIdx];
+    const clampedLat = THREE.MathUtils.clamp(lateralOffset, -this.maxLateralOffset, this.maxLateralOffset);
+
+    this.simPosition.copy(pt).addScaledVector(right, clampedLat);
+    this.simYaw = Math.atan2(-tang.x, -tang.z) + yawOffsetRad;
+
+    const sample = this.track.projectPoint(this.simPosition, safeIdx);
+    this.simPosition.y = sample.elevation;
+    this.syncRenderPose();
+    this.clearDynamicState(sample);
+
+    if (Math.abs(speedMs) > 0.01) {
+      this.setSpeedMs(speedMs);
+    }
+    return this.lastSample;
+  }
+
+  setSpeedMs(speedMs: number): void {
+    const clamped = THREE.MathUtils.clamp(speedMs, -15.0, 65.0);
+    const fwdX = -Math.sin(this.simYaw);
+    const fwdZ = -Math.cos(this.simYaw);
+    this.velocity.set(fwdX * clamped, 0, fwdZ * clamped);
+    this.yawRate = 0;
+    this.updateGearAndRpm(Math.abs(clamped), clamped < -0.5, 0, 0.016);
+  }
+
+  step(frameDt: number, input: CarInput, controlsEnabled: boolean): CarTelemetry {
+    const clampedDt = Math.min(Math.max(frameDt, 0), 0.08);
+
+    if (!controlsEnabled) {
+      this.accumulator = 0;
+      this.velocity.set(0, 0, 0);
+      this.yawRate = 0;
+      this.steerInput = THREE.MathUtils.lerp(this.steerInput, 0, 1 - Math.exp(-10 * clampedDt));
+      this.steerAngle = THREE.MathUtils.lerp(this.steerAngle, 0, 1 - Math.exp(-10 * clampedDt));
+      this.rpm = THREE.MathUtils.lerp(this.rpm, 1200 + input.throttle * 2600, 1 - Math.exp(-10 * clampedDt));
+      this.gear = 1;
+      this.braking = false;
+      this.tireSlip = 0;
+      this.lateralG = 0;
+      this.longG = 0;
+      this.slipAngleDeg = 0;
+      this.escActive = false;
+      this.wallContact = false;
+      this.wallImpact = Math.max(0, this.wallImpact - clampedDt * 3.5);
+      this.pitch = THREE.MathUtils.lerp(this.pitch, 0, 1 - Math.exp(-8 * clampedDt));
+      this.roll = THREE.MathUtils.lerp(this.roll, 0, 1 - Math.exp(-8 * clampedDt));
+      this.syncRenderPose();
+      return this.buildTelemetry();
+    }
+
+    this.accumulator += clampedDt;
+    while (this.accumulator >= this.fixedDt) {
+      this.prevPosition.copy(this.simPosition);
+      this.prevYaw = this.simYaw;
+      this.integrate(this.fixedDt, input);
+      this.accumulator -= this.fixedDt;
+    }
+
+    // Smooth sub-frame interpolation eliminates 60Hz/144Hz beat jitter
+    const alpha = THREE.MathUtils.clamp(this.accumulator / this.fixedDt, 0, 1);
+    this.position.lerpVectors(this.prevPosition, this.simPosition, alpha);
+    this.yaw = this.prevYaw + shortAngleDiff(this.prevYaw, this.simYaw) * alpha;
+
+    return this.buildTelemetry();
+  }
+
+  getForwardVector(out = new THREE.Vector3()): THREE.Vector3 {
+    return out.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+  }
+
+  getRightVector(out = new THREE.Vector3()): THREE.Vector3 {
+    return out.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+  }
+
+  private buildTelemetry(): CarTelemetry {
+    const speedMs = Math.hypot(this.velocity.x, this.velocity.z);
+    return {
+      speedKmh: speedMs * 3.6,
+      speedMs,
+      rpm: this.rpm,
+      gear: this.gear,
+      braking: this.braking,
+      tireSlip: this.tireSlip,
+      trackSample: this.lastSample,
+      yawRateDeg: THREE.MathUtils.radToDeg(this.yawRate),
+      slipAngleDeg: this.slipAngleDeg,
+      lateralG: this.lateralG,
+      longG: this.longG,
+      steerInput: this.steerInput,
+      steerAngleDeg: THREE.MathUtils.radToDeg(this.steerAngle),
+      escActive: this.escActive,
+      wallContact: this.wallContact,
+      wallHits: this.wallHits,
+      wallImpact: this.wallImpact,
+      handlingMode: this.handlingMode,
+    };
+  }
+
+  private integrate(dt: number, input: CarInput): void {
+    const isEasy = this.handlingMode === 'easy';
+    const isSport = this.handlingMode === 'sport';
+
+    if (this.wallHitCooldown > 0) this.wallHitCooldown = Math.max(0, this.wallHitCooldown - dt);
+    if (this.shiftBlipTimer > 0) this.shiftBlipTimer = Math.max(0, this.shiftBlipTimer - dt);
+    this.wallImpact = Math.max(0, this.wallImpact - dt * 3.2);
+    this.wallContact = false;
+
+    const fwdX = -Math.sin(this.simYaw);
+    const fwdZ = -Math.cos(this.simYaw);
+    const rightX = Math.cos(this.simYaw);
+    const rightZ = -Math.sin(this.simYaw);
+
+    // 1. Project world velocity into current car body frame (true inertial slip!)
+    const vLong = this.velocity.x * fwdX + this.velocity.z * fwdZ;
+    const vLat = this.velocity.x * rightX + this.velocity.z * rightZ;
+    const speed = Math.hypot(vLong, vLat);
+    const absLong = Math.abs(vLong);
+
+    // Chassis body slip angle beta (+ means sliding right relative to nose, i.e., oversteering left)
+    const beta = speed > 2.5 ? Math.atan2(vLat, Math.max(absLong, 2.5)) : 0;
+    this.slipAngleDeg = THREE.MathUtils.radToDeg(beta);
+
+    // 2. Smooth pedals + progressive keyboard steering OR dedicated AAA 270-deg racing wheel steering
+    const isWheel = input.inputSource === 'wheel';
+    const isAnalog = isWheel || Boolean(input.isAnalog);
+    const rawThrottle = THREE.MathUtils.clamp(input.throttle, 0, 1);
+    const rawBrake = THREE.MathUtils.clamp(input.brake, 0, 1);
+    const rawSteer = THREE.MathUtils.clamp(input.steer, -1, 1);
+
+    // Higher pedal bandwidth for physical analog pedals (crisp trail-braking & launch modulation)
+    const throttleRate = isWheel ? 38 : 20;
+    const brakeRate = isWheel ? 42 : 24;
+    this.smoothThrottle = THREE.MathUtils.lerp(this.smoothThrottle, rawThrottle, 1 - Math.exp(-throttleRate * dt));
+    this.smoothBrake = THREE.MathUtils.lerp(this.smoothBrake, rawBrake, 1 - Math.exp(-brakeRate * dt));
+
+    if (isWheel) {
+      // Thrustmaster Ferrari 458 Italia (270 deg +/-135 deg):
+      // In 'easy' mode: calm progressive curve sign(x) * (0.38 * |x| + 0.62 * |x|^1.95), filter rate 20
+      // In 'sport'/'track' mode: refined progressive curve sign(x) * (0.58 * |x| + 0.42 * |x|^1.75), filter rate 30
+      const absSteer = Math.abs(rawSteer);
+      let shaped: number;
+      let filterRate: number;
+      if (isEasy) {
+        shaped = Math.sign(rawSteer) * (0.38 * absSteer + 0.62 * Math.pow(absSteer, 1.95));
+        filterRate = 20;
+      } else {
+        shaped = Math.sign(rawSteer) * (0.58 * absSteer + 0.42 * Math.pow(absSteer, 1.75));
+        filterRate = 30;
+      }
+      this.steerInput = THREE.MathUtils.lerp(this.steerInput, shaped, 1 - Math.exp(-filterRate * dt));
+    } else if (isAnalog) {
+      // Direct high-bandwidth analog stick curve
+      const shaped = Math.sign(rawSteer) * (0.55 * Math.abs(rawSteer) + 0.45 * Math.pow(Math.abs(rawSteer), 2.1));
+      this.steerInput = THREE.MathUtils.lerp(this.steerInput, shaped, 1 - Math.exp(-24 * dt));
+    } else {
+      // Progressive keyboard ramp-in, razor-fast recenter & chicane reversal
+      const highSpeedFrac = THREE.MathUtils.smoothstep(speed, 16, 56);
+      const rampInRate = isEasy
+        ? THREE.MathUtils.lerp(4.4, 2.2, highSpeedFrac)
+        : THREE.MathUtils.lerp(5.4, 2.75, highSpeedFrac);
+      const centerReturnRate = isEasy ? 14.0 : 12.0;
+      const reverseRate = isEasy ? 15.0 : 14.0;
+
+      if (Math.abs(rawSteer) < 0.02) {
+        const stepBack = centerReturnRate * dt;
+        if (Math.abs(this.steerInput) <= stepBack) this.steerInput = 0;
+        else this.steerInput -= Math.sign(this.steerInput) * stepBack;
+      } else {
+        const reversing = this.steerInput * rawSteer < -0.01;
+        const rate = reversing ? reverseRate : rampInRate;
+        const delta = rawSteer - this.steerInput;
+        const maxStep = rate * dt;
+        if (Math.abs(delta) <= maxStep) this.steerInput = rawSteer;
+        else this.steerInput += Math.sign(delta) * maxStep;
+      }
+    }
+
+    // Non-linear digital response curve so short taps (0.10-0.25s) give surgical precision while holds reach 100%
+    const curvedSteer = isAnalog
+      ? this.steerInput
+      : Math.sign(this.steerInput) *
+        (0.30 * Math.abs(this.steerInput) + 0.70 * Math.pow(Math.abs(this.steerInput), 1.75));
+
+    // 3. Physics-based speed-sensitive steering envelope (caps lateral-G cleanly at high speed!)
+    const speedTaper = THREE.MathUtils.smoothstep(speed, 24, 62);
+    const lowSpeedLatG = isEasy ? 2.26 : (isWheel ? (isSport ? 2.16 : 2.22) : isSport ? 2.12 : 2.18);
+    const highSpeedLatG = isEasy ? 1.30 : (isWheel ? (isSport ? 1.12 : 1.24) : isSport ? 1.02 : 1.15);
+    const targetPeakLatG = THREE.MathUtils.lerp(lowSpeedLatG, highSpeedLatG, speedTaper);
+    const targetPeakLatAccel = targetPeakLatG * GRAVITY;
+    const ackermannAngle = Math.atan((this.wheelbase * targetPeakLatAccel) / Math.max(speed * speed, 18));
+    const slipAllowance = THREE.MathUtils.lerp(
+      isEasy ? 0.160 : (isWheel ? 0.155 : 0.145),
+      isEasy ? 0.070 : (isWheel ? (isSport ? 0.052 : 0.060) : isSport ? 0.042 : 0.050),
+      speedTaper
+    );
+    const maxSteerAngle = THREE.MathUtils.clamp(ackermannAngle + slipAllowance, isWheel ? 0.052 : 0.046, 0.56);
+
+    // Smart counter-steer assist:
+    let counterSteer = 0;
+    const csThreshold = isEasy ? 0.04 : (input.handbrake ? 0.08 : 0.06);
+    const betaExcessForCS = Math.max(0, Math.abs(beta) - csThreshold);
+    if (vLong > 3.0 && betaExcessForCS > 0) {
+      let csGain: number;
+      if (isEasy) {
+        csGain = input.handbrake ? 0.68 : 0.58;
+      } else if (isWheel) {
+        csGain = input.handbrake
+          ? (isSport ? 0.34 : 0.18)
+          : (isSport ? 0.20 : 0.06);
+      } else {
+        csGain = input.handbrake
+          ? (isSport ? 0.62 : 0.48)
+          : (isSport ? 0.48 : 0.24);
+      }
+      counterSteer = THREE.MathUtils.clamp(-Math.sign(beta) * betaExcessForCS * csGain, -0.32, 0.32);
+    }
+
+    // Smart Steering / Lane-Keeping Guidance in 'easy' mode:
+    let guidanceAngle = 0;
+    if (isEasy && vLong > 3.5) {
+      const sample = this.lastSample;
+      const trackYaw = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+      const headingErr = shortAngleDiff(this.simYaw, trackYaw);
+      const latFrac = sample.lateralOffset / this.maxLateralOffset;
+      const absLatFrac = Math.abs(latFrac);
+      const barrierRepulsion = absLatFrac > 0.48
+        ? Math.sign(latFrac) * THREE.MathUtils.smoothstep(absLatFrac, 0.48, 0.95) * 0.22
+        : 0;
+      const rawGuidance = headingErr * 0.42 + barrierRepulsion;
+      guidanceAngle = THREE.MathUtils.clamp(rawGuidance, -0.24, 0.24);
+    }
+
+    const driverSteerAngle = curvedSteer * maxSteerAngle;
+    const targetWheelAngle = THREE.MathUtils.clamp(driverSteerAngle + counterSteer + guidanceAngle, -0.58, 0.58);
+    // Steering rack actuator (easy: 24 for wheel, 26 for kb; sport/track: 32 for wheel, 30 for kb)
+    const rackRate = isWheel ? (isEasy ? 24 : 32) : (isEasy ? 26 : 30);
+    this.steerAngle = THREE.MathUtils.lerp(this.steerAngle, targetWheelAngle, 1 - Math.exp(-rackRate * dt));
+
+    // 4. Longitudinal forces (4.0L Flat-6 + Carbon-Ceramic ABS Brakes + Aero Drag)
+    let aDrive = 0;
+    this.braking = false;
+
+    // Smart Corner Speed Assist in 'easy' mode
+    let cornerAssistBrake = 0;
+    let cornerThrottleScale = 1.0;
+    if (isEasy) {
+      const lookaheadM = Math.max(75, speed * 2.2);
+      const corner = this.track.getUpcomingCorner(this.trackHintIdx, lookaheadM);
+      if ((corner.severity === 'sharp' || corner.severity === 'medium') && corner.distanceM <= lookaheadM) {
+        const targetSpeedMs = (corner.recommendedSpeedKmh * 0.95) / 3.6;
+        const floorSpeedMs = (corner.recommendedSpeedKmh * 0.85) / 3.6;
+        if (vLong > targetSpeedMs) {
+          const overspeed = vLong - targetSpeedMs;
+          const proximity = THREE.MathUtils.clamp(1.0 - corner.distanceM / lookaheadM, 0, 1);
+          const overspeedFactor = THREE.MathUtils.clamp(overspeed / 8.0, 0, 1);
+          cornerThrottleScale = THREE.MathUtils.clamp(1.0 - proximity * overspeedFactor * 0.85, 0.15, 1.0);
+
+          const maxAutoBrake = 11.0;
+          const desiredBrake = maxAutoBrake * proximity * overspeedFactor;
+          const maxAllowedBrake = Math.max(0, (vLong - floorSpeedMs) / Math.max(dt, 0.05));
+          cornerAssistBrake = Math.min(desiredBrake, maxAllowedBrake);
+        }
+      }
+    }
+
+    if (this.smoothThrottle > 0.01) {
+      const topSpeedRef = isEasy ? 40.5 : 65.0;
+      const speedNorm = Math.min(1, Math.max(0, vLong) / topSpeedRef);
+      const powerCurve = 1.0 - 0.56 * speedNorm;
+      let tcScale = 1.0;
+      if (isEasy) {
+        if (Math.abs(beta) > 0.06 && vLong > 3) {
+          tcScale = THREE.MathUtils.clamp(1.0 - (Math.abs(beta) - 0.06) * 2.5, 0.4, 1.0);
+        }
+      } else if (isSport && Math.abs(beta) > 0.12 && vLong > 6) {
+        tcScale = THREE.MathUtils.clamp(1.0 - (Math.abs(beta) - 0.12) * 1.35, 0.65, 1.0);
+      }
+      const accelBase = isEasy ? 9.8 : 13.4;
+      aDrive += this.smoothThrottle * cornerThrottleScale * accelBase * powerCurve * tcScale;
+    }
+
+    if (cornerAssistBrake > 0.2) {
+      aDrive -= cornerAssistBrake;
+      this.braking = true;
+    }
+
+    const stopHoldDuration = isEasy ? 0.55 : 0.14;
+    if (this.smoothBrake > 0.01) {
+      if (vLong > 0.8) {
+        // Carbon-ceramic ABS braking (~2.85g crisp, fade-free stopping power)
+        aDrive -= this.smoothBrake * 28.0;
+        this.braking = true;
+        this.stopHoldTimer = 0;
+      } else if (vLong > -0.25 && this.stopHoldTimer < stopHoldDuration) {
+        // Brief hold at 0 km/h before engaging Reverse so stopping doesn't accidentally jolt backward
+        aDrive -= Math.sign(vLong) * Math.min(Math.abs(vLong) / dt, 18.0);
+        this.braking = true;
+        this.stopHoldTimer += dt;
+      } else {
+        // Reverse gear
+        aDrive -= this.smoothBrake * 8.2;
+        this.braking = true;
+      }
+    } else if (cornerAssistBrake <= 0.2) {
+      this.stopHoldTimer = 0;
+    }
+
+    if (input.handbrake) {
+      if (absLong > 0.4) {
+        const hbDecel = speed > 21 ? 6.8 : speed > 17 ? 3.8 : 1.5;
+        aDrive -= Math.sign(vLong) * hbDecel;
+      }
+      this.braking = true;
+    }
+
+    // Engine braking on lift-off + aerodynamic drag + rolling resistance
+    const liftEngineBrake =
+      this.smoothThrottle < 0.05 && this.smoothBrake < 0.05 && vLong > 1.0 ? 1.45 : 0;
+    const aeroDrag = 0.00112 * vLong * Math.abs(vLong);
+    const rollingRes = absLong > 0.05 ? 0.32 * Math.sign(vLong) : 0;
+    const aLong = aDrive - aeroDrag - rollingRes - liftEngineBrake;
+
+    // 5. Dynamic Normal Loads (911 GT3 rear-biased balance + aero downforce + anti-dive weight transfer)
+    const staticWeight = this.mass * GRAVITY;
+    const aeroDownforce = 0.5 * 1.225 * 0.80 * speed * speed;
+    const weightTransfer = THREE.MathUtils.clamp(
+      (this.prevLongAccel * this.mass * this.cgHeight) / this.wheelbase,
+      -0.13 * staticWeight,
+      0.13 * staticWeight
+    );
+    const fzFront = Math.max(
+      0.28 * staticWeight,
+      staticWeight * (this.lr / this.wheelbase) + aeroDownforce * 0.42 - weightTransfer
+    );
+    const fzRear = Math.max(
+      0.38 * staticWeight,
+      staticWeight * (this.lf / this.wheelbase) + aeroDownforce * 0.58 + weightTransfer
+    );
+
+    // 6. Lateral Tire-Slip Bicycle Dynamics (with smooth low-speed/reverse kinematic blend)
+    let aLat = 0;
+    let yawAccel = 0;
+    let tireSlipLoad = 0;
+    this.escActive = false;
+
+    if (speed < 2.4 || vLong < -0.3) {
+      // Low-speed & reverse kinematic Ackermann steering
+      const targetYawRate = (vLong / this.wheelbase) * Math.tan(driverSteerAngle);
+      this.yawRate = THREE.MathUtils.lerp(this.yawRate, targetYawRate, 1 - Math.exp(-16 * dt));
+      aLat = THREE.MathUtils.clamp(-vLat * 10.0, -18.0, 18.0);
+      if (speed < 0.08 && Math.abs(aDrive) < 0.25) {
+        this.velocity.set(0, 0, 0);
+        this.yawRate = 0;
+      } else {
+        const axW = fwdX * aLong + rightX * aLat;
+        const azW = fwdZ * aLong + rightZ * aLat;
+        this.velocity.x += axW * dt;
+        this.velocity.z += azW * dt;
+      }
+      this.simYaw += this.yawRate * dt;
+    } else {
+      // Dynamic 2D bicycle tire model
+      const vLongEff = Math.max(vLong, 3.0);
+      const vLatFront = vLat - this.yawRate * this.lf;
+      const vLatRear = vLat + this.yawRate * this.lr;
+
+      const alphaFront = Math.atan2(vLatFront, vLongEff) + this.steerAngle;
+      const alphaRear = Math.atan2(vLatRear, vLongEff);
+
+      const brakeFrontScale = this.braking && !input.handbrake ? 1.0 - 0.20 * this.smoothBrake : 1.0;
+      const brakeRearScale = this.braking && !input.handbrake ? 1.0 - 0.05 * this.smoothBrake : 1.0;
+
+      const hbFrontScale = input.handbrake ? (isEasy ? 0.92 : isSport ? 0.84 : 0.85) : 1.0;
+      const baseMuFront = isEasy ? 2.55 : isSport ? 2.14 : 2.18;
+      const muFront = baseMuFront * brakeFrontScale * hbFrontScale;
+
+      let muRear: number;
+      if (isEasy) {
+        muRear = (input.handbrake ? 2.15 : 2.75) * brakeRearScale;
+      } else {
+        muRear = (isSport ? 2.28 : 2.22) * brakeRearScale;
+        if (input.handbrake) {
+          muRear = isSport ? 1.64 : 1.48;
+        }
+      }
+
+      const peakAlphaF = isEasy ? 0.160 : 0.148;
+      const peakAlphaR = isEasy ? 0.150 : (input.handbrake ? 0.160 : 0.132);
+      const slideRatioF = isEasy ? 0.95 : 0.90;
+      const slideRatioR = isEasy ? 0.95 : (input.handbrake ? 0.89 : isSport ? 0.93 : 0.88);
+
+      const fyFront = -evalTireLateralForce(alphaFront, peakAlphaF, fzFront * muFront, slideRatioF);
+      const fyRear = -evalTireLateralForce(alphaRear, peakAlphaR, fzRear * muRear, slideRatioR);
+
+      const cornerDrag = Math.abs(fyFront * Math.sin(this.steerAngle)) / this.mass;
+      const driftScrubRelief = input.handbrake ? 0.18 : 0.40;
+      const netALong = aLong - cornerDrag * driftScrubRelief;
+
+      aLat = (fyFront + fyRear) / this.mass;
+      let yawTorque = -this.lf * fyFront + this.lr * fyRear;
+
+      // 7. Porsche Stability Management (ESC / Drift-Angle & Yaw-Rate Controller)
+      const yawRatePath = -aLat / Math.max(speed, 5.0);
+      const assistedSteerAngle = THREE.MathUtils.clamp(driverSteerAngle + guidanceAngle, -0.56, 0.56);
+      const kinematicYaw = (vLong / this.wheelbase) * Math.tan(assistedSteerAngle);
+      const maxGripYaw = isEasy
+        ? (input.handbrake ? 1.40 : (targetPeakLatAccel * 1.10) / Math.max(speed, 4.0))
+        : input.handbrake
+          ? isSport
+            ? 1.56
+            : 1.82
+          : (targetPeakLatAccel * 1.12) / Math.max(speed, 4.0);
+      let desiredYawRate = THREE.MathUtils.clamp(kinematicYaw, -maxGripYaw, maxGripYaw);
+
+      if (input.handbrake) {
+        const targetDriftBeta = isEasy ? 0.16 : isSport ? 0.28 : 0.36;
+        const driftProgress = THREE.MathUtils.smoothstep(Math.abs(beta), targetDriftBeta * 0.4, targetDriftBeta);
+        const holdYawRate = yawRatePath - Math.sign(beta) * Math.max(0, Math.abs(beta) - targetDriftBeta) * 5.2;
+        desiredYawRate = THREE.MathUtils.lerp(desiredYawRate, holdYawRate, driftProgress);
+        desiredYawRate = THREE.MathUtils.clamp(desiredYawRate, -maxGripYaw, maxGripYaw);
+      }
+
+      const yawErr = this.yawRate - desiredYawRate;
+
+      // Straight-line self-settling when driver centers steering (gated by guidanceAngle in curves)
+      const straightRelease =
+        Math.abs(rawSteer) < (isWheel ? 0.03 : 0.04) &&
+        !input.handbrake &&
+        Math.abs(guidanceAngle) < 0.025;
+      if (straightRelease) {
+        const settleGain = isEasy
+          ? (isWheel ? 3600 : 4200)
+          : (isWheel ? (isSport ? 2200 : 1100) : isSport ? 3600 : 2000);
+        yawTorque -= this.yawRate * settleGain;
+      }
+
+      // ESC intervenes cleanly if rear tries to spin past safe slip angle or yaw exceeds envelope
+      const maxSafeBeta = isEasy
+        ? (input.handbrake ? 0.16 : 0.08)
+        : (input.handbrake ? (isSport ? 0.28 : 0.36) : isSport ? 0.12 : 0.22);
+      const betaExcess = Math.max(0, Math.abs(beta) - maxSafeBeta);
+      if (input.handbrake || betaExcess > 0.004 || ((isSport || isEasy) && Math.abs(yawErr) > (isEasy ? 0.15 : 0.22))) {
+        if (betaExcess > 0.004 || Math.abs(yawErr) > (isEasy ? 0.18 : 0.25)) this.escActive = true;
+        const betaGain = isEasy
+          ? 52000
+          : (input.handbrake ? (isSport ? 42000 : 36000) : isSport ? 22000 : 14500);
+        const yawGain = isEasy
+          ? 9600
+          : (input.handbrake ? (isSport ? 8800 : 7400) : isSport ? 3400 : 1800);
+        const escBetaTorque = -Math.sign(beta) * betaExcess * betaGain;
+        const escYawTorque = -yawErr * yawGain;
+        yawTorque += escBetaTorque + escYawTorque;
+      }
+
+      if (!isEasy && input.handbrake && Math.abs(curvedSteer) > 0.1 && speed > 7.0 && Math.abs(beta) < 0.14 && Math.abs(this.yawRate) < maxGripYaw * 0.6) {
+        yawTorque += curvedSteer * 380;
+      }
+
+      yawTorque -= this.yawRate * (input.handbrake ? 650 : 500);
+      yawAccel = yawTorque / this.iz;
+
+      const axWorld = fwdX * netALong + rightX * aLat;
+      const azWorld = fwdZ * netALong + rightZ * aLat;
+      this.velocity.x += axWorld * dt;
+      this.velocity.z += azWorld * dt;
+      this.yawRate += yawAccel * dt;
+
+      if (speed < 4.5 && vLong > 0) {
+        const blend = THREE.MathUtils.clamp((speed - 2.4) / 2.1, 0, 1);
+        const kinYaw = (vLong / this.wheelbase) * Math.tan(assistedSteerAngle);
+        this.yawRate = THREE.MathUtils.lerp(kinYaw, this.yawRate, blend);
+      }
+
+      this.simYaw += this.yawRate * dt;
+
+      const slipRatio = Math.max(Math.abs(alphaFront) / peakAlphaF, Math.abs(alphaRear) / peakAlphaR);
+      tireSlipLoad = THREE.MathUtils.clamp(
+        (slipRatio - 0.62) * 0.9 + (input.handbrake && speed > 6 ? 0.55 : 0),
+        0,
+        1
+      );
+    }
+
+    // Clamp top speed cleanly (easy: 40.5 m/s ~ 146 km/h, sport/track: 65.5 m/s)
+    const maxSpeed = isEasy ? 40.5 : 65.5;
+    const newSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    if (newSpeed > maxSpeed) {
+      const cap = maxSpeed / newSpeed;
+      this.velocity.x *= cap;
+      this.velocity.z *= cap;
+    }
+
+    // Advance world position
+    this.simPosition.x += this.velocity.x * dt;
+    this.simPosition.z += this.velocity.z * dt;
+
+    // 8. Track spline projection & forgiving AAA street-barrier wall-glide
+    let sample = this.track.projectPoint(this.simPosition, this.trackHintIdx);
+    this.trackHintIdx = sample.index;
+    this.simPosition.y = sample.elevation;
+
+    const maxLat = this.maxLateralOffset;
+    if (Math.abs(sample.lateralOffset) > maxLat) {
+      const sign = Math.sign(sample.lateralOffset); // +1 right barrier, -1 left barrier
+      const excess = Math.abs(sample.lateralOffset) - maxLat;
+
+      // Push cleanly back inside barrier
+      this.simPosition.x -= sample.right.x * sign * excess;
+      this.simPosition.z -= sample.right.z * sign * excess;
+
+      // Decompose velocity along barrier normal & tangent
+      const vDotRight = this.velocity.x * sample.right.x + this.velocity.z * sample.right.z;
+      const vDotTang = this.velocity.x * sample.tangent.x + this.velocity.z * sample.tangent.z;
+      const vNormalOut = vDotRight * sign; // > 0 moving INTO wall
+
+      if (vNormalOut > 0) {
+        const speedBefore = Math.hypot(vDotTang, vNormalOut);
+        const impactSin = vNormalOut / Math.max(speedBefore, 1.0);
+
+        // Angle-scaled one-shot impact scrub (shallow brush barely slows; oblique hit scrubs smoothly)
+        // Easy mode: max impact scrub 0.10; Sport/Track: 0.30
+        const maxImpactScrub = isEasy ? 0.10 : 0.30;
+        const impactScrub = vNormalOut > 1.5 ? Math.min(maxImpactScrub, 0.25 * Math.pow(impactSin, 1.35)) : 0;
+        const keptTang = vDotTang * (1.0 - impactScrub);
+        const sepInward = Math.min(0.28, vNormalOut * 0.03);
+
+        this.velocity.x = sample.tangent.x * keptTang - sample.right.x * sign * sepInward;
+        this.velocity.z = sample.tangent.z * keptTang - sample.right.z * sign * sepInward;
+
+        if (vNormalOut > 1.1 && this.wallHitCooldown <= 0) {
+          this.wallHits += 1;
+          this.wallHitCooldown = 0.45;
+        }
+        this.wallImpact = Math.max(this.wallImpact, THREE.MathUtils.clamp(vNormalOut / 15.0, 0, 1));
+      }
+
+      // Continuous barrier scrape friction (easy: 1.2 * dt; sport/track: 2.8 * dt)
+      const curTang = this.velocity.x * sample.tangent.x + this.velocity.z * sample.tangent.z;
+      const scrapeRate = isEasy ? 1.2 : 2.8;
+      const scrapeDecel = scrapeRate * dt;
+      if (Math.abs(curTang) > scrapeDecel) {
+        const sc = (Math.abs(curTang) - scrapeDecel) / Math.abs(curTang);
+        this.velocity.x *= sc;
+        this.velocity.z *= sc;
+      }
+
+      // Smooth dt-scaled yaw alignment ONLY when nose points into the barrier
+      const postFwdX = -Math.sin(this.simYaw);
+      const postFwdZ = -Math.cos(this.simYaw);
+      const noseIntoWall = (postFwdX * sample.right.x + postFwdZ * sample.right.z) * sign;
+      if (noseIntoWall > 0.015) {
+        const wallYaw = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+        const yawDiff = shortAngleDiff(this.simYaw, wallYaw);
+        const alignRate = isEasy ? 10.0 : 6.5;
+        this.simYaw += yawDiff * (1 - Math.exp(-alignRate * dt));
+        this.yawRate *= Math.exp(-9.0 * dt);
+      }
+
+      this.wallContact = true;
+      // Re-project so lastSample has exact post-push lateralOffset (never stale > maxLat)
+      sample = this.track.projectPoint(this.simPosition, this.trackHintIdx);
+      sample.lateralOffset = THREE.MathUtils.clamp(sample.lateralOffset, -maxLat, maxLat);
+      this.simPosition.y = sample.elevation;
+    }
+
+    this.lastSample = sample;
+
+    // 9. Suspension pitch/roll, G-meter telemetry, wheel spin, 6-speed PDK gearbox
+    const postLong = this.velocity.x * fwdX + this.velocity.z * fwdZ;
+    this.prevLongAccel = THREE.MathUtils.lerp(this.prevLongAccel, aLong, 1 - Math.exp(-16 * dt));
+    this.longG = this.prevLongAccel / GRAVITY;
+    this.lateralG = THREE.MathUtils.lerp(this.lateralG, aLat / GRAVITY, 1 - Math.exp(-16 * dt));
+
+    this.wheelSpin -= (postLong * dt) / this.wheelRadius;
+
+    // Authentic 911 GT3 suspension attitude:
+    // +rotation.x lifts nose (-Z -> +Y = squat under accel); -rotation.x dives nose under braking
+    const targetPitch = THREE.MathUtils.clamp(this.prevLongAccel * 0.0016, -0.032, 0.024);
+    // Turning left (aLat < 0, leftward centripetal force) rolls body outward right (-rotation.z)
+    const targetRoll = THREE.MathUtils.clamp(aLat * 0.0019, -0.042, 0.042);
+    this.pitch = THREE.MathUtils.lerp(this.pitch, targetPitch, 1 - Math.exp(-11 * dt));
+    this.roll = THREE.MathUtils.lerp(this.roll, targetRoll, 1 - Math.exp(-11 * dt));
+
+    this.tireSlip = THREE.MathUtils.lerp(this.tireSlip, tireSlipLoad, 1 - Math.exp(-14 * dt));
+    this.updateGearAndRpm(Math.abs(postLong), postLong < -0.6, this.smoothThrottle, dt);
+  }
+
+  private updateGearAndRpm(absFwd: number, inReverse: boolean, throttle: number, dt: number): void {
+    if (inReverse) {
+      this.gear = 0;
+      this.rpm = THREE.MathUtils.lerp(this.rpm, 1600 + (absFwd / 15) * 5200, 1 - Math.exp(-14 * dt));
+      return;
+    }
+
+    let g = 1;
+    for (let i = 0; i < this.gearTopSpeeds.length; i++) {
+      if (absFwd <= this.gearTopSpeeds[i] * 0.94 || i === this.gearTopSpeeds.length - 1) {
+        g = i + 1;
+        break;
+      }
+    }
+    if (g < this.prevGear && absFwd > 8) {
+      this.shiftBlipTimer = 0.14; // PDK auto-blip on downshift
+    }
+    this.prevGear = g;
+    this.gear = g;
+
+    const prevTop = g === 1 ? 0 : this.gearTopSpeeds[g - 2] * 0.56;
+    const currTop = this.gearTopSpeeds[g - 1];
+    const frac = THREE.MathUtils.clamp((absFwd - prevTop) / Math.max(1, currTop - prevTop), 0, 1);
+    const blip = this.shiftBlipTimer > 0 ? 650 : 0;
+    const targetRpm = Math.min(9000, Math.max(1200 + throttle * 1100, 2400 + frac * 6500) + blip);
+    this.rpm = THREE.MathUtils.lerp(this.rpm, targetRpm, 1 - Math.exp(-15 * dt));
+  }
+}
