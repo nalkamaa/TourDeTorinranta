@@ -1,6 +1,7 @@
 import { PORSCHE_PAINTS } from './GoldenHourScene';
 import { CONTROLLER_OPTIONS, ControllerStatus, ControllerType } from './InputController';
 import { HandlingMode } from './PorschePhysics';
+import { StandingRow } from './RaceDirector';
 import { LandmarkMeta, TrackMeta, UpcomingCorner } from './TrackSpline';
 
 export interface HudCallbacks {
@@ -18,6 +19,20 @@ export interface HudCallbacks {
   onSelectPaint: (hex: string) => void;
   onSunElevation: (deg: number) => void;
   onTeleportLandmark: (lm: LandmarkMeta) => void;
+  onSelectRaceField: (opponents: number) => number;
+}
+
+/** Race field choices offered on the start screen (number of AI opponents). */
+export const RACE_FIELD_OPTIONS: Array<{ opponents: number; name: string; tag: string; sub: string }> = [
+  { opponents: 0, name: 'Time Trial', tag: 'Solo', sub: 'Just you & the Ghost' },
+  { opponents: 3, name: '3 Rivals', tag: 'Race', sub: '4-car grid • Start P4' },
+  { opponents: 5, name: '5 Rivals', tag: 'Full Grid', sub: '6-car grid • Start P6' },
+];
+
+export interface MinimapCarDot {
+  x: number;
+  z: number;
+  color: string;
 }
 
 export class HUD {
@@ -56,6 +71,12 @@ export class HUD {
   private readonly sunValEl: HTMLElement;
   private readonly controllerCards = new Map<ControllerType, HTMLButtonElement>();
   private readonly handlingCards = new Map<HandlingMode, HTMLButtonElement>();
+  private readonly fieldCards = new Map<number, HTMLButtonElement>();
+  private readonly standingsEl: HTMLElement;
+  private readonly standingsPosEl: HTMLElement;
+  private readonly standingsListEl: HTMLElement;
+  private standingsTimer = 0;
+  private lastStandingsKey = '';
   private readonly modalWheelStatusEl: HTMLElement;
   private readonly controlsKbEl: HTMLElement;
   private readonly controlsWheelEl: HTMLElement;
@@ -102,6 +123,13 @@ export class HUD {
             <span id="hud-ghost-label">PACE 1:00.00</span>
             <span id="hud-delta">--</span>
           </div>
+        </div>
+        <div class="hud-panel standings-box hidden" id="hud-standings">
+          <div class="standings-header">
+            <span class="lap-title">Position</span>
+            <span class="standings-pos mono" id="hud-pos">P1 / 6</span>
+          </div>
+          <ol class="standings-list mono" id="hud-standings-list"></ol>
         </div>
       </div>
 
@@ -250,6 +278,22 @@ export class HUD {
               </button>
             </div>
           </div>
+          <div class="handling-section">
+            <div class="handling-section-label">Race Field</div>
+            <div class="handling-grid" id="field-grid">
+              ${RACE_FIELD_OPTIONS.map(
+                (opt) => `
+                  <button type="button" class="field-card" data-opponents="${opt.opponents}">
+                    <div class="handling-card-top">
+                      <span class="handling-card-name">${opt.name}</span>
+                      <span class="handling-card-tag mono">${opt.tag}</span>
+                    </div>
+                    <div class="handling-card-sub">${opt.sub}</div>
+                  </button>
+                `
+              ).join('')}
+            </div>
+          </div>
           <div class="start-actions">
             <button class="btn-primary" id="btn-start" disabled>Loading Oulu OSM &amp; 911…</button>
             <span class="loading-note" id="loading-note">Preparing 3D City &amp; 911…</span>
@@ -297,6 +341,17 @@ export class HUD {
     this.wheelSteerNeedleEl = root.querySelector('#wheel-steer-needle')!;
     this.wheelGasFillEl = root.querySelector('#wheel-gas-fill')!;
     this.wheelBrakeFillEl = root.querySelector('#wheel-brake-fill')!;
+    this.standingsEl = root.querySelector('#hud-standings')!;
+    this.standingsPosEl = root.querySelector('#hud-pos')!;
+    this.standingsListEl = root.querySelector('#hud-standings-list')!;
+
+    root.querySelectorAll<HTMLButtonElement>('.field-card').forEach((card) => {
+      const opponents = Number(card.dataset.opponents);
+      this.fieldCards.set(opponents, card);
+      card.addEventListener('click', () => {
+        this.setRaceField(this.callbacks.onSelectRaceField(opponents));
+      });
+    });
 
     root.querySelectorAll<HTMLButtonElement>('.controller-card').forEach((card) => {
       const type = card.dataset.controller as ControllerType;
@@ -495,6 +550,70 @@ export class HUD {
     return this.setHudHidden(!this.hudHidden, false);
   }
 
+  setRaceField(opponents: number): void {
+    this.fieldCards.forEach((card, count) => card.classList.toggle('active', count === opponents));
+  }
+
+  /** Show / hide the live position tower (hidden in Time Trial). */
+  setStandingsVisible(visible: boolean): void {
+    this.standingsEl.classList.toggle('hidden', !visible);
+    if (!visible) this.lastStandingsKey = '';
+  }
+
+  private formatGap(gap: number | null): string {
+    if (gap === null) return '';
+    if (Math.abs(gap) < 0.05) return '±0.0';
+    return `${gap > 0 ? '+' : '-'}${Math.abs(gap).toFixed(1)}`;
+  }
+
+  private renderStandings(rows: StandingRow[]): void {
+    const player = rows.find((r) => r.isPlayer);
+    this.standingsPosEl.textContent = player ? `P${player.position} / ${rows.length}` : `${rows.length} CARS`;
+    const key = rows
+      .map((r) => `${r.id}:${r.finished ? 'F' : ''}:${this.formatGap(r.isPlayer ? null : r.gapToPlayer)}`)
+      .join('|');
+    if (key === this.lastStandingsKey) return;
+    this.lastStandingsKey = key;
+    this.standingsListEl.innerHTML = rows
+      .map((r) => {
+        const right = r.finished ? '🏁' : r.isPlayer ? '' : this.formatGap(r.gapToPlayer);
+        const cls = ['standings-row', r.isPlayer ? 'is-player' : '', r.finished ? 'is-finished' : ''].join(' ');
+        return `<li class="${cls}"><span class="standings-p">${r.position}</span><span class="standings-swatch" style="background:${r.color}"></span><span class="standings-name">${r.name}</span><span class="standings-gap">${right}</span></li>`;
+      })
+      .join('');
+  }
+
+  /** Finish screen for a race with opponents: player's result + classification. */
+  showRaceFinishModal(rows: StandingRow[], bestLap: number | null, totalLaps: number): void {
+    const bestStr = bestLap !== null ? this.formatTime(bestLap) : '--:--.--';
+    const player = rows.find((r) => r.isPlayer);
+    const pos = player?.position ?? 0;
+    const headline =
+      pos === 1
+        ? '🏆 Victory at Kauppatori!'
+        : pos === 2
+        ? '🥈 Second place — so close!'
+        : pos === 3
+        ? '🥉 On the podium!'
+        : `Finished P${pos} of ${rows.length}.`;
+    const classification = rows
+      .map((r) => {
+        const result = r.finished && r.finishTime !== null
+          ? r.position === 1
+            ? this.formatTime(r.finishTime)
+            : r.gapToLeader !== null
+            ? `+${r.gapToLeader.toFixed(2)}s`
+            : this.formatTime(r.finishTime)
+          : 'Running';
+        return `<li class="${r.isPlayer ? 'is-player' : ''}"><span class="standings-p">${r.position}</span><span class="standings-swatch" style="background:${r.color}"></span><span class="standings-name">${r.name}</span><span class="standings-gap">${result}</span></li>`;
+      })
+      .join('');
+    this.finishSummaryEl.innerHTML = `<strong class="finish-headline">${headline}</strong> ${totalLaps} laps through Oulu. Best lap: ${bestStr}.<ol class="finish-classification mono">${classification}</ol>`;
+    this.modalIsRestart = true;
+    this.startBtn.textContent = 'Race Again';
+    this.modalEl.classList.remove('hidden');
+  }
+
   showFinishModal(bestLap: number | null, totalLaps: number): void {
     const bestStr = bestLap !== null ? this.formatTime(bestLap) : '--:--.--';
     this.finishSummaryEl.textContent = `Chequered flag at Kauppatori! Completed ${totalLaps} laps through Oulu. Best lap: ${bestStr}.`;
@@ -569,7 +688,16 @@ export class HUD {
     upcomingCorner?: UpcomingCorner;
     countdownLabel: string;
     controller?: ControllerStatus;
+    standings?: StandingRow[] | null;
+    opponentDots?: MinimapCarDot[];
   }): void {
+    if (params.standings) {
+      this.standingsTimer -= params.dt;
+      if (this.standingsTimer <= 0) {
+        this.standingsTimer = 0.2;
+        this.renderStandings(params.standings);
+      }
+    }
     if (params.controller) {
       this.setControllerStatus(params.controller);
     }
@@ -638,7 +766,7 @@ export class HUD {
     }
 
     this.drawTach(params.rpm);
-    this.drawMinimap(params.carX, params.carZ, params.carYaw);
+    this.drawMinimap(params.carX, params.carZ, params.carYaw, params.opponentDots);
   }
 
   private drawTach(rpm: number): void {
@@ -684,7 +812,7 @@ export class HUD {
     ctx.fillText('RPM', cx, cy + 18);
   }
 
-  private drawMinimap(carX: number, carZ: number, carYaw: number): void {
+  private drawMinimap(carX: number, carZ: number, carYaw: number, opponents?: MinimapCarDot[]): void {
     const ctx = this.minimapCtx;
     const w = this.minimapCanvas.width;
     const h = this.minimapCanvas.height;
@@ -721,6 +849,20 @@ export class HUD {
       ctx.arc(item.x, item.y, hovered ? 5.5 : 4.0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    }
+
+    // Opponents in their paint colours (drawn under the player arrow)
+    if (opponents) {
+      for (const dot of opponents) {
+        const op = this.worldToMap(dot.x, dot.z);
+        ctx.fillStyle = dot.color;
+        ctx.strokeStyle = '#0d111a';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(op.x, op.y, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
     const cp = this.worldToMap(carX, carZ);

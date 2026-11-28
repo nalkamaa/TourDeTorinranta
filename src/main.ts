@@ -9,6 +9,10 @@ import { ControllerStatus, ControllerType, InputController } from './game/InputC
 import { CarInput, HandlingMode, PorschePhysics } from './game/PorschePhysics';
 import { LandmarkMeta, LapTracker, TrackSpline, UpcomingCorner } from './game/TrackSpline';
 import { VisualFX } from './game/VisualFX';
+import { resolveCarContacts } from './game/CarContacts';
+import { OPPONENT_ROSTER, cloneCarRig, pickOpponentPaints, setTaillights, syncRigFromPhysics } from './game/OpponentCars';
+import { AIDriver, TrafficCar, buildRacingLine, handlingPaceScale } from './game/RaceAI';
+import { RaceDirector, RaceEntrant, StandingRow, buildGrid } from './game/RaceDirector';
 
 interface OuluDebugStats {
   fps: number;
@@ -57,6 +61,30 @@ interface OuluPhysicsTelemetry {
   upcomingCorner: UpcomingCorner;
 }
 
+interface OuluRaceState {
+  active: boolean;
+  fieldSize: number;
+  racePhase: string;
+  raceTime: number;
+  playerPosition: number;
+  carContacts: number;
+  standings: StandingRow[];
+  opponents: Array<{
+    id: string;
+    name: string;
+    color: string;
+    speedKmh: number;
+    s: number;
+    lateral: number;
+    lap: number;
+    aiMode: string;
+    wallHits: number;
+    handlingMode: HandlingMode;
+    pos: [number, number, number];
+    visible: boolean;
+  }>;
+}
+
 interface OuluDebugAPI {
   teleport: (nameOrIdx: string | number) => { landmark: string | null; trackIdx: number; pos: [number, number, number] };
   setPhotoCam: (posArr: [number, number, number], lookAtArr: [number, number, number]) => void;
@@ -75,6 +103,11 @@ interface OuluDebugAPI {
   setCarPose: (trackIdx: number, lateralOffset?: number, yawOffsetDeg?: number, speedKmh?: number) => void;
   resetTelemetryCounters: () => void;
   getPhysicsTelemetry: () => OuluPhysicsTelemetry;
+  // Race with AI opponents
+  setRaceField: (opponents: number) => number;
+  getRaceState: () => OuluRaceState;
+  setAutopilot: (enabled: boolean) => boolean;
+  fastForward: (seconds: number) => OuluRaceState;
 }
 
 declare global {
@@ -109,6 +142,39 @@ function saveHandlingMode(mode: HandlingMode): void {
   }
 }
 
+const FIELD_STORAGE_KEY = 'oulu_race_field';
+const FIELD_CHOICES = [0, 3, 5];
+
+function loadSavedRaceField(): number {
+  try {
+    const val = Number(localStorage.getItem(FIELD_STORAGE_KEY));
+    if (localStorage.getItem(FIELD_STORAGE_KEY) !== null && FIELD_CHOICES.includes(val)) return val;
+  } catch {
+    // Ignore sandbox errors
+  }
+  return 5;
+}
+
+function saveRaceField(count: number): void {
+  try {
+    localStorage.setItem(FIELD_STORAGE_KEY, `${count}`);
+  } catch {
+    // Ignore sandbox errors
+  }
+}
+
+interface Opponent {
+  id: string;
+  name: string;
+  physics: PorschePhysics;
+  driver: AIDriver;
+  rig: CarRig;
+  color: string;
+  braking: boolean;
+}
+
+const IDLE_INPUT: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+
 async function bootstrap(): Promise<void> {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   const hudRoot = document.getElementById('hud-root') as HTMLElement;
@@ -130,6 +196,16 @@ async function bootstrap(): Promise<void> {
   // Deterministic PhotoCam lock & injected driving controls set via window.__OULU_DEBUG__
   let debugPhotoCam: { pos: THREE.Vector3; lookAt: THREE.Vector3 } | null = null;
   let debugControlInput: CarInput | null = null;
+
+  // Race field: AI opponents driving their own PorschePhysics 911s
+  let raceFieldSize = loadSavedRaceField();
+  let opponents: Opponent[] = [];
+  let activeOpponents: Opponent[] = [];
+  let director: RaceDirector | null = null;
+  let carContacts = 0;
+  let currentPaintHex = PORSCHE_PAINTS[0].hex;
+  let playerAutopilot: AIDriver | null = null;
+  let racingLine: number[] = [];
 
   const keys = new Set<string>();
   let draggingCam = false;
@@ -212,30 +288,91 @@ async function bootstrap(): Promise<void> {
       visualFX?.reset();
     },
     onToggleAudio: () => audio.toggleMute(),
-    onSelectPaint: (hex) => sceneManager.setPaintColor(hex),
+    onSelectPaint: (hex) => {
+      currentPaintHex = hex;
+      sceneManager.setPaintColor(hex);
+      applyOpponentPaints();
+    },
+    onSelectRaceField: (count) => {
+      raceFieldSize = FIELD_CHOICES.includes(count) ? count : 5;
+      saveRaceField(raceFieldSize);
+      previewGrid();
+      return raceFieldSize;
+    },
     onSunElevation: (deg) => sceneManager.setSunElevationDeg(deg),
     onTeleportLandmark: (lm: LandmarkMeta) => handleTeleportLandmark(lm),
   });
 
   function syncCarRigFromPhysics(): void {
-    carRig.root.position.copy(physics.position);
-    carRig.root.rotation.set(0, physics.yaw, 0);
-    carRig.bodyGroup.rotation.set(physics.pitch, 0, physics.roll);
+    syncRigFromPhysics(carRig, physics);
+  }
 
-    if (carRig.wheels.fl) {
-      carRig.wheels.fl.rotation.y = physics.steerAngle;
-      carRig.wheels.fl.rotation.x = physics.wheelSpin;
+  /** Give each active opponent a factory colour that differs clearly from the player's paint. */
+  function applyOpponentPaints(): void {
+    const paints = pickOpponentPaints(currentPaintHex, opponents.length);
+    opponents.forEach((op, i) => {
+      const paint = paints[i % Math.max(1, paints.length)];
+      if (!paint) return;
+      op.color = paint.hex;
+      op.rig.paintMat?.color.set(paint.hex);
+    });
+    if (director) {
+      for (const e of director.entrants) {
+        e.color = e.isPlayer ? currentPaintHex : opponents.find((op) => op.id === e.id)?.color ?? e.color;
+      }
     }
-    if (carRig.wheels.fr) {
-      carRig.wheels.fr.rotation.y = physics.steerAngle;
-      carRig.wheels.fr.rotation.x = physics.wheelSpin;
+  }
+
+  /** Leave race mode (e.g. after a minimap teleport): opponents disappear until the next start. */
+  function leaveRaceField(): void {
+    director = null;
+    activeOpponents = [];
+    for (const op of opponents) op.rig.root.visible = false;
+    hud.setStandingsVisible(false);
+  }
+
+  /** On the start / finish screen, line the chosen field up on the grid behind the menu camera. */
+  function previewGrid(): void {
+    if (!physics || (racePhase !== 'menu' && racePhase !== 'finished')) return;
+    setupRaceField();
+    syncCarRigFromPhysics();
+  }
+
+  function setupRaceField(): void {
+    const count = Math.min(raceFieldSize, opponents.length);
+    if (count <= 0) {
+      leaveRaceField();
+      physics.resetToStart();
+      return;
     }
-    if (carRig.wheels.rl) {
-      carRig.wheels.rl.rotation.x = physics.wheelSpin;
-    }
-    if (carRig.wheels.rr) {
-      carRig.wheels.rr.rotation.x = physics.wheelSpin;
-    }
+    applyOpponentPaints();
+    activeOpponents = opponents.slice(0, count);
+    for (const op of opponents) op.rig.root.visible = activeOpponents.includes(op);
+
+    // Opponents fill the grid from pole; the player starts from the back.
+    const grid = buildGrid(count + 1);
+    const playerSlot = grid[count];
+    physics.resetToGrid(playerSlot.backM, playerSlot.lateralM);
+    activeOpponents.forEach((op, i) => {
+      op.physics.setHandlingMode(physics.handlingMode);
+      op.physics.resetToGrid(grid[i].backM, grid[i].lateralM);
+      op.physics.step(0, IDLE_INPUT, false);
+      op.driver.paceScale = handlingPaceScale(physics.handlingMode);
+      op.driver.reset();
+      op.braking = false;
+      syncRigFromPhysics(op.rig, op.physics);
+    });
+
+    const entrants: RaceEntrant[] = [
+      { id: 'player', name: 'You', color: currentPaintHex, isPlayer: true },
+      ...activeOpponents.map((op) => ({ id: op.id, name: op.name, color: op.color, isPlayer: false })),
+    ];
+    director = new RaceDirector(entrants, track.totalLength, lapTracker.totalLaps);
+    const initialS: Record<string, number> = { player: physics.trackSample.s };
+    for (const op of activeOpponents) initialS[op.id] = op.physics.trackSample.s;
+    director.reset(initialS);
+    carContacts = 0;
+    hud.setStandingsVisible(true);
   }
 
   function startRace(immediate = false): void {
@@ -245,7 +382,8 @@ async function bootstrap(): Promise<void> {
       cameraRig.photoMode = false;
       hud.setPhotoMode(false);
     }
-    physics.resetToStart();
+    setupRaceField();
+    playerAutopilot?.reset();
     visualFX?.reset();
     const initial = physics.step(0, { throttle: 0, brake: 0, steer: 0, handbrake: false }, false);
     lapTracker.reset(initial.trackSample.s);
@@ -279,6 +417,7 @@ async function bootstrap(): Promise<void> {
       cameraRig.focusOnPoint(new THREE.Vector3(...lm.pos));
     } else {
       audio.init();
+      leaveRaceField();
       const idx = lm.trackIdx ?? 0;
       const sample = physics.teleportToTrackIndex(idx);
       visualFX?.reset();
@@ -289,7 +428,7 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  function gatherDrivingInput(): CarInput {
+  function gatherDrivingInput(dt: number): CarInput {
     const polled = inputController.poll(keys, {
       racePhase,
       inPhotoMode: cameraRig.photoMode,
@@ -297,7 +436,34 @@ async function bootstrap(): Promise<void> {
     if (debugControlInput) {
       return debugControlInput;
     }
+    if (playerAutopilot && racePhase === 'racing') {
+      return playerAutopilot.computeInput(dt, buildTraffic(), director?.raceTime ?? lapTracker.lapTime);
+    }
     return polled;
+  }
+
+  function buildTraffic(): TrafficCar[] {
+    const sample = physics.trackSample;
+    const traffic: TrafficCar[] = [];
+    // After the player's flag their car is parked on the line and drops out of contact; AI ignores it.
+    if (racePhase !== 'finished') {
+      traffic.push({
+        id: 'player',
+        s: sample.s,
+        lateral: sample.lateralOffset,
+        speedMs: Math.hypot(physics.velocity.x, physics.velocity.z),
+      });
+    }
+    for (const op of activeOpponents) {
+      const os = op.physics.trackSample;
+      traffic.push({
+        id: op.id,
+        s: os.s,
+        lateral: os.lateralOffset,
+        speedMs: Math.hypot(op.physics.velocity.x, op.physics.velocity.z),
+      });
+    }
+    return traffic;
   }
 
   // Photo mode mouse-drag look & wheel dolly
@@ -389,6 +555,24 @@ async function bootstrap(): Promise<void> {
   const savedMode = loadSavedHandlingMode();
   physics.setHandlingMode(savedMode);
   carRig = await sceneManager.loadWorldAndCar(track.meta);
+  racingLine = buildRacingLine(track);
+  opponents = OPPONENT_ROSTER.map((profile) => {
+    const oppPhysics = new PorschePhysics(track);
+    oppPhysics.setHandlingMode(savedMode);
+    const rig = cloneCarRig(carRig, '#ffffff');
+    rig.root.visible = false;
+    sceneManager.scene.add(rig.root);
+    return {
+      id: profile.id,
+      name: profile.name,
+      physics: oppPhysics,
+      driver: new AIDriver(profile.id, track, oppPhysics, profile.personality, racingLine),
+      rig,
+      color: '#ffffff',
+      braking: false,
+    };
+  });
+  applyOpponentPaints();
   visualFX = new VisualFX(sceneManager.scene, carRig.root);
   ghost = new GhostCar(carRig.root, track);
   sceneManager.scene.add(ghost.root);
@@ -397,6 +581,8 @@ async function bootstrap(): Promise<void> {
   hud.setGhostLabel(ghost.getLabel());
   hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
   hud.setControllerStatus(inputController.getStatus());
+  hud.setRaceField(raceFieldSize);
+  setupRaceField();
   syncCarRigFromPhysics();
   cameraRig.reset(physics.position, physics.getForwardVector());
   hud.setReady();
@@ -472,6 +658,7 @@ async function bootstrap(): Promise<void> {
         }
       }
 
+      leaveRaceField();
       const sample = physics.teleportToTrackIndex(targetIdx);
       visualFX.reset();
       lapTracker.reset(sample.s);
@@ -536,7 +723,9 @@ async function bootstrap(): Promise<void> {
         typeof hexOrIdx === 'number'
           ? PORSCHE_PAINTS[((hexOrIdx % PORSCHE_PAINTS.length) + PORSCHE_PAINTS.length) % PORSCHE_PAINTS.length].hex
           : hexOrIdx;
+      currentPaintHex = hex;
       sceneManager.setPaintColor(hex);
+      applyOpponentPaints();
       sceneManager.render();
     },
 
@@ -619,6 +808,7 @@ async function bootstrap(): Promise<void> {
         cameraRig.photoMode = false;
         hud.setPhotoMode(false);
       }
+      leaveRaceField();
       const sample = physics.setPose(
         trackIdx,
         lateralOffset,
@@ -676,7 +866,115 @@ async function bootstrap(): Promise<void> {
         upcomingCorner,
       };
     },
+
+    setRaceField: (count: number) => {
+      raceFieldSize = FIELD_CHOICES.includes(count) ? count : 5;
+      saveRaceField(raceFieldSize);
+      hud.setRaceField(raceFieldSize);
+      previewGrid();
+      return raceFieldSize;
+    },
+
+    getRaceState: () => getRaceState(),
+
+    setAutopilot: (enabled: boolean) => {
+      playerAutopilot = enabled
+        ? new AIDriver('player', track, physics, { skill: 0.97, laneBias: 0, aggression: 0.7, seed: 7 }, racingLine)
+        : null;
+      playerAutopilot?.reset();
+      return playerAutopilot !== null;
+    },
+
+    fastForward: (seconds: number) => {
+      // Deterministic headless simulation at 60 Hz (no rendering), for QA of full races.
+      const steps = Math.max(0, Math.round(seconds * 60));
+      for (let i = 0; i < steps; i++) {
+        tick(1 / 60, lastTime, false);
+      }
+      return getRaceState();
+    },
   };
+
+  function getRaceState(): OuluRaceState {
+    const standings = director?.getStandings() ?? [];
+    return {
+      active: director !== null,
+      fieldSize: activeOpponents.length + 1,
+      racePhase,
+      raceTime: round2(director?.raceTime ?? 0),
+      playerPosition: director?.getPlayerPosition() ?? 0,
+      carContacts,
+      standings,
+      opponents: activeOpponents.map((op) => {
+        const row = standings.find((r) => r.id === op.id);
+        const p = op.physics;
+        return {
+          id: op.id,
+          name: op.name,
+          color: op.color,
+          speedKmh: round2(Math.hypot(p.velocity.x, p.velocity.z) * 3.6),
+          s: round2(p.trackSample.s),
+          lateral: round2(p.trackSample.lateralOffset),
+          lap: row?.lap ?? 1,
+          aiMode: op.driver.debug.mode,
+          wallHits: p.wallHits,
+          handlingMode: p.handlingMode,
+          pos: [round2(p.position.x), round2(p.position.y), round2(p.position.z)],
+          visible: op.rig.root.visible,
+        };
+      }),
+    };
+  }
+
+  /** Step every AI opponent, resolve car-to-car contact and advance race timing. */
+  function updateOpponents(dt: number, inPhotoMode: boolean): void {
+    if (!director || activeOpponents.length === 0) return;
+    if (inPhotoMode) {
+      for (const op of activeOpponents) syncRigFromPhysics(op.rig, op.physics);
+      return;
+    }
+
+    // Opponents keep lapping after the player's flag (cool-down) but never move on a fresh grid preview.
+    const aiDriving = racePhase === 'racing' || (racePhase === 'finished' && director.isFinished('player'));
+    const traffic = aiDriving ? buildTraffic() : [];
+    const playerProgress = director.getProgress('player');
+    const basePace = handlingPaceScale(physics.handlingMode);
+
+    for (const op of activeOpponents) {
+      if (op.physics.handlingMode !== physics.handlingMode) op.physics.setHandlingMode(physics.handlingMode);
+      let pace = basePace;
+      if (physics.handlingMode === 'easy' && racePhase === 'racing') {
+        // Easy (Kids): gentle catch-up so the pack stays within reach.
+        const gapM = director.getProgress(op.id) - playerProgress;
+        pace *= 1 + THREE.MathUtils.clamp(-gapM / 2500, -0.06, 0.03);
+      }
+      if (director.isFinished(op.id)) pace *= 0.8; // cool-down lap
+      op.driver.paceScale = pace;
+
+      const input = aiDriving ? op.driver.computeInput(dt, traffic, director.raceTime) : IDLE_INPUT;
+      const tel = op.physics.step(dt, input, aiDriving);
+      op.braking = tel.braking;
+    }
+
+    if (aiDriving) {
+      const bodies = racePhase === 'racing'
+        ? [physics, ...activeOpponents.map((op) => op.physics)]
+        : activeOpponents.map((op) => op.physics);
+      carContacts += resolveCarContacts(bodies).length;
+    }
+
+    const sById: Record<string, number> = { player: physics.trackSample.s };
+    for (const op of activeOpponents) sById[op.id] = op.physics.trackSample.s;
+    const justFinished = director.update(dt, sById, aiDriving);
+    if (racePhase === 'finished' && justFinished.length > 0) {
+      hud.showRaceFinishModal(director.getStandings(), lapTracker.bestLap, lapTracker.totalLaps);
+    }
+
+    for (const op of activeOpponents) {
+      syncRigFromPhysics(op.rig, op.physics);
+      setTaillights(op.rig, op.braking);
+    }
+  }
 
   function frame(now: number): void {
     requestAnimationFrame(frame);
@@ -685,7 +983,10 @@ async function bootstrap(): Promise<void> {
     lastTime = now;
     const instFps = 1 / dt;
     fpsAvg = fpsAvg * 0.92 + instFps * 0.08;
+    tick(dt, now, true);
+  }
 
+  function tick(dt: number, now: number, render: boolean): void {
     const inPhotoMode = cameraRig.photoMode;
 
     let countdownLabel = '';
@@ -702,7 +1003,7 @@ async function bootstrap(): Promise<void> {
       countdownLabel = 'GO!';
     }
 
-    const input = gatherDrivingInput();
+    const input = gatherDrivingInput(dt);
 
     const controlsEnabled = racePhase === 'racing' && !inPhotoMode;
     const telemetry = inPhotoMode
@@ -730,8 +1031,9 @@ async function bootstrap(): Promise<void> {
 
     lastSpeedKmh = telemetry.speedKmh;
     syncCarRigFromPhysics();
+    updateOpponents(dt, inPhotoMode);
 
-    visualFX.update(
+    if (render) visualFX.update(
       dt,
       physics.position,
       physics.yaw,
@@ -763,7 +1065,12 @@ async function bootstrap(): Promise<void> {
     }
     if (lapTracker.finished && racePhase === 'racing') {
       racePhase = 'finished';
-      hud.showFinishModal(lapTracker.bestLap, lapTracker.totalLaps);
+      if (director) {
+        director.markFinished('player');
+        hud.showRaceFinishModal(director.getStandings(), lapTracker.bestLap, lapTracker.totalLaps);
+      } else {
+        hud.showFinishModal(lapTracker.bestLap, lapTracker.totalLaps);
+      }
     }
 
     const onStartGridApproach =
@@ -773,6 +1080,8 @@ async function bootstrap(): Promise<void> {
       onStartGridApproach ? 0 : telemetry.trackSample.s,
       !inPhotoMode && (racePhase === 'racing' || racePhase === 'countdown')
     );
+
+    if (!render) return;
 
     physics.getForwardVector(forwardVec);
     physics.getRightVector(rightVec);
@@ -848,6 +1157,8 @@ async function bootstrap(): Promise<void> {
       upcomingCorner,
       countdownLabel,
       controller: inputController.getStatus(),
+      standings: director ? director.getStandings() : null,
+      opponentDots: activeOpponents.map((op) => ({ x: op.physics.position.x, z: op.physics.position.z, color: op.color })),
     });
   }
 

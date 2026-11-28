@@ -843,3 +843,115 @@ body {
   font-size: 13px;
   color: var(--amber);
 }
+
+/* ---------- Race field (opponent count) cards ---------- */
+.field-card {
+  text-align: left;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--cream);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 52px;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.field-card:hover {
+  border-color: rgba(255, 174, 66, 0.55);
+  background: rgba(255, 174, 66, 0.08);
+  transform: translateY(-1px);
+}
+
+.field-card.active {
+  border-color: var(--amber);
+  background: rgba(255, 174, 66, 0.14);
+  box-shadow: 0 0 0 1px rgba(255, 174, 66, 0.35), 0 8px 20px rgba(255, 140, 48, 0.16);
+}
+
+/* ---------- Live position tower ---------- */
+.standings-box {
+  padding: 10px 12px 8px;
+  min-width: 260px;
+}
+
+.standings-box.hidden {
+  display: none;
+}
+
+.standings-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 6px;
+}
+
+.standings-pos {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--cream);
+}
+
+.standings-list,
+.finish-classification {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.standings-list li,
+.finish-classification li {
+  display: grid;
+  grid-template-columns: 18px 12px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.standings-list li.is-player,
+.finish-classification li.is-player {
+  background: rgba(255, 174, 66, 0.16);
+  color: var(--cream);
+  font-weight: 700;
+}
+
+.standings-p {
+  text-align: right;
+  font-weight: 700;
+  color: var(--cream);
+}
+
+.standings-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+}
+
+.standings-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.standings-gap {
+  font-size: 11px;
+}
+
+.finish-headline {
+  color: var(--amber);
+  font-size: 15px;
+}
+
+.finish-classification {
+  margin-top: 8px;
+  max-width: 360px;
+}
