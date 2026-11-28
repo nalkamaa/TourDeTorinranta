@@ -2702,6 +2702,7 @@ export class GoldenHourScene {
     // Porsche 911 GT3 Rig
     const carRoot = new THREE.Group();
     const bodyGroup = new THREE.Group();
+    bodyGroup.name = 'CarBodyGroup';
     carRoot.add(bodyGroup);
 
     const wheels: CarRig['wheels'] = { fl: null, fr: null, rl: null, rr: null };

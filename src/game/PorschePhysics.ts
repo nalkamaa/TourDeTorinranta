@@ -197,9 +197,19 @@ export class PorschePhysics {
   }
 
   resetToStart(): void {
+    this.resetToGrid(7.0, 0);
+  }
+
+  /**
+   * Place the car stationary on the starting grid: `backM` metres behind the start/finish line,
+   * `lateralM` metres to the right (+) or left (-) of the centerline, facing race direction.
+   */
+  resetToGrid(backM: number, lateralM = 0): void {
     const startPt = this.track.points[0];
     const tang = this.track.tangents[0];
-    this.simPosition.copy(startPt).addScaledVector(tang, -7.0);
+    const right = this.track.rights[0];
+    const lat = THREE.MathUtils.clamp(lateralM, -this.maxLateralOffset, this.maxLateralOffset);
+    this.simPosition.copy(startPt).addScaledVector(tang, -backM).addScaledVector(right, lat);
     this.simYaw = Math.atan2(-tang.x, -tang.z);
     this.wheelSpin = 0;
     this.wallHits = 0;
@@ -303,6 +313,76 @@ export class PorschePhysics {
 
   getRightVector(out = new THREE.Vector3()): THREE.Vector3 {
     return out.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+  }
+
+  /**
+   * Speed-sensitive steering envelope: the front-wheel angle that full steering lock maps to,
+   * plus the peak lateral acceleration it is tuned to deliver at this speed.
+   */
+  private computeSteerEnvelope(speed: number, isWheel: boolean): { maxSteerAngle: number; targetPeakLatAccel: number } {
+    const isEasy = this.handlingMode === 'easy';
+    const isSport = this.handlingMode === 'sport';
+    const speedTaper = THREE.MathUtils.smoothstep(speed, 24, 62);
+    const lowSpeedLatG = isEasy ? 2.26 : (isWheel ? (isSport ? 2.16 : 2.22) : isSport ? 2.12 : 2.18);
+    const highSpeedLatG = isEasy ? 1.30 : (isWheel ? (isSport ? 1.12 : 1.24) : isSport ? 1.02 : 1.15);
+    const targetPeakLatG = THREE.MathUtils.lerp(lowSpeedLatG, highSpeedLatG, speedTaper);
+    const targetPeakLatAccel = targetPeakLatG * GRAVITY;
+    const ackermannAngle = Math.atan((this.wheelbase * targetPeakLatAccel) / Math.max(speed * speed, 18));
+    const slipAllowance = THREE.MathUtils.lerp(
+      isEasy ? 0.160 : (isWheel ? 0.155 : 0.145),
+      isEasy ? 0.070 : (isWheel ? (isSport ? 0.052 : 0.060) : isSport ? 0.042 : 0.050),
+      speedTaper
+    );
+    const maxSteerAngle = THREE.MathUtils.clamp(ackermannAngle + slipAllowance, isWheel ? 0.052 : 0.046, 0.56);
+    return { maxSteerAngle, targetPeakLatAccel };
+  }
+
+  /** Front-wheel angle (rad) reached at full analog (stick / AI) steering for the given speed. */
+  getAnalogSteerLimit(speedMs: number): number {
+    return this.computeSteerEnvelope(Math.abs(speedMs), false).maxSteerAngle;
+  }
+
+  /** Peak lateral acceleration (m/s^2) the steering envelope targets at this speed. */
+  getPeakLateralAccel(speedMs: number): number {
+    return this.computeSteerEnvelope(Math.abs(speedMs), false).targetPeakLatAccel;
+  }
+
+  /** Physics wheelbase (m), used by AI pure-pursuit steering. */
+  get wheelbaseM(): number {
+    return this.wheelbase;
+  }
+
+  /** Latest fixed-step track projection of the simulated car. */
+  get trackSample(): TrackSample {
+    return this.lastSample;
+  }
+
+  /** Exact (non-interpolated) simulation position, used for car-to-car contact. */
+  get simPos(): Readonly<THREE.Vector3> {
+    return this.simPosition;
+  }
+
+  /** Exact (non-interpolated) simulation yaw. */
+  get simHeading(): number {
+    return this.simYaw;
+  }
+
+  /**
+   * Apply a car-to-car contact response: positional separation (m), velocity change (m/s),
+   * yaw-rate change (rad/s) and a 0..1 impact strength for camera shake / telemetry.
+   * The push is applied to simulated, previous and rendered poses alike so it never jitters.
+   */
+  applyContact(pushX: number, pushZ: number, dvX: number, dvZ: number, dYawRate: number, impact: number): void {
+    this.simPosition.x += pushX;
+    this.simPosition.z += pushZ;
+    this.prevPosition.x += pushX;
+    this.prevPosition.z += pushZ;
+    this.position.x += pushX;
+    this.position.z += pushZ;
+    this.velocity.x += dvX;
+    this.velocity.z += dvZ;
+    this.yawRate += dYawRate;
+    this.wallImpact = Math.max(this.wallImpact, THREE.MathUtils.clamp(impact, 0, 1));
   }
 
   private buildTelemetry(): CarTelemetry {
@@ -415,18 +495,7 @@ export class PorschePhysics {
         (0.30 * Math.abs(this.steerInput) + 0.70 * Math.pow(Math.abs(this.steerInput), 1.75));
 
     // 3. Physics-based speed-sensitive steering envelope (caps lateral-G cleanly at high speed!)
-    const speedTaper = THREE.MathUtils.smoothstep(speed, 24, 62);
-    const lowSpeedLatG = isEasy ? 2.26 : (isWheel ? (isSport ? 2.16 : 2.22) : isSport ? 2.12 : 2.18);
-    const highSpeedLatG = isEasy ? 1.30 : (isWheel ? (isSport ? 1.12 : 1.24) : isSport ? 1.02 : 1.15);
-    const targetPeakLatG = THREE.MathUtils.lerp(lowSpeedLatG, highSpeedLatG, speedTaper);
-    const targetPeakLatAccel = targetPeakLatG * GRAVITY;
-    const ackermannAngle = Math.atan((this.wheelbase * targetPeakLatAccel) / Math.max(speed * speed, 18));
-    const slipAllowance = THREE.MathUtils.lerp(
-      isEasy ? 0.160 : (isWheel ? 0.155 : 0.145),
-      isEasy ? 0.070 : (isWheel ? (isSport ? 0.052 : 0.060) : isSport ? 0.042 : 0.050),
-      speedTaper
-    );
-    const maxSteerAngle = THREE.MathUtils.clamp(ackermannAngle + slipAllowance, isWheel ? 0.052 : 0.046, 0.56);
+    const { maxSteerAngle, targetPeakLatAccel } = this.computeSteerEnvelope(speed, isWheel);
 
     // Smart counter-steer assist:
     let counterSteer = 0;
