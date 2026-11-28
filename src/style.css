@@ -981,3 +981,191 @@ body {
   margin-top: 8px;
   max-width: 360px;
 }
+
+/* ---------- Kids Cup levels ---------- */
+.handling-section.hidden {
+  display: none;
+}
+
+.kids-cup-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.kids-cup-status {
+  color: #7ee787;
+  letter-spacing: 0.06em;
+}
+
+.kids-card {
+  min-height: 64px;
+}
+
+.kids-card-name {
+  font-size: 11px;
+  font-weight: 700;
+  color: #f7e3c0;
+  margin-bottom: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kids-card.active {
+  border-color: #52d67a;
+  background: rgba(82, 214, 122, 0.14);
+  box-shadow: 0 0 0 1px rgba(82, 214, 122, 0.45), 0 8px 20px rgba(82, 214, 122, 0.18);
+}
+
+.kids-card.won .handling-card-tag {
+  color: #ffd24a;
+  background: rgba(255, 210, 74, 0.14);
+  border: 1px solid rgba(255, 210, 74, 0.4);
+}
+
+.kids-card.locked {
+  cursor: not-allowed;
+  opacity: 0.45;
+  filter: grayscale(0.6);
+}
+
+.kids-card.locked:hover {
+  transform: none;
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.kids-result {
+  display: block;
+  margin-top: 6px;
+  font-weight: 700;
+  color: var(--cream);
+}
+
+.kids-result.win {
+  color: #ffd24a;
+}
+
+/* ---------- Award ceremony ---------- */
+.ceremony-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4vh 2vw 5vh;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.ceremony-overlay.hidden {
+  display: none;
+}
+
+.ceremony-top {
+  text-align: center;
+  animation: ceremony-drop 0.9s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+
+.ceremony-kicker {
+  display: inline-block;
+  font-size: 12px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font-weight: 800;
+  color: #7ee787;
+  background: rgba(10, 12, 18, 0.55);
+  border: 1px solid rgba(126, 231, 135, 0.45);
+  border-radius: 999px;
+  padding: 4px 14px;
+  margin-bottom: 10px;
+}
+
+.ceremony-title {
+  font-size: clamp(30px, 5.2vw, 64px);
+  font-weight: 900;
+  letter-spacing: -0.01em;
+  color: #ffe08a;
+  text-shadow: 0 4px 0 #8a5a00, 0 10px 34px rgba(0, 0, 0, 0.65), 0 0 40px rgba(255, 196, 60, 0.6);
+}
+
+.ceremony-sub {
+  margin-top: 6px;
+  font-size: clamp(14px, 1.6vw, 19px);
+  font-weight: 700;
+  color: #fff5e4;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.8);
+}
+
+.ceremony-bottom {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  pointer-events: auto;
+  animation: ceremony-rise 0.8s 0.6s ease-out both;
+}
+
+.ceremony-podium {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 14px;
+  min-width: 280px;
+}
+
+.ceremony-row {
+  display: grid;
+  grid-template-columns: 26px 12px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.ceremony-row.place-1 {
+  color: #ffe08a;
+  font-weight: 800;
+  font-size: 16px;
+}
+
+.ceremony-medal {
+  font-size: 20px;
+}
+
+.ceremony-time {
+  font-size: 12px;
+}
+
+.ceremony-btn {
+  margin-bottom: 4px;
+}
+
+/* Hide the driving HUD during the ceremony; keep only the overlay. */
+#hud-root.ceremony-active > :not(.ceremony-overlay) {
+  display: none;
+}
+
+@keyframes ceremony-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-40px) scale(0.85);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ceremony-rise {
+  from {
+    opacity: 0;
+    transform: translateY(30px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

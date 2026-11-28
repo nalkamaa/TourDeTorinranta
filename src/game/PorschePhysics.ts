@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { TrackSample, TrackSpline } from './TrackSpline';
 
 export type HandlingMode = 'easy' | 'sport' | 'track';
+
+/** Default Easy (Kids) top speed: 40.5 m/s ~ 146 km/h. */
+export const EASY_TOP_SPEED_MS = 40.5;
 export type InputSource = 'keyboard' | 'wheel';
 
 export interface CarInput {
@@ -91,6 +94,8 @@ export class PorschePhysics {
   wallHits = 0;
   wallImpact = 0;
   handlingMode: HandlingMode = 'easy';
+  /** Easy (Kids) top speed (m/s). Raised by later Kids Cup levels so faster rivals stay beatable. */
+  easyTopSpeedMs = EASY_TOP_SPEED_MS;
 
   // Exact physics simulation state for fixed-step interpolation
   private readonly simPosition = new THREE.Vector3();
@@ -566,7 +571,7 @@ export class PorschePhysics {
     }
 
     if (this.smoothThrottle > 0.01) {
-      const topSpeedRef = isEasy ? 40.5 : 65.0;
+      const topSpeedRef = isEasy ? this.easyTopSpeedMs : 65.0;
       const speedNorm = Math.min(1, Math.max(0, vLong) / topSpeedRef);
       const powerCurve = 1.0 - 0.56 * speedNorm;
       let tcScale = 1.0;
@@ -783,8 +788,8 @@ export class PorschePhysics {
       );
     }
 
-    // Clamp top speed cleanly (easy: 40.5 m/s ~ 146 km/h, sport/track: 65.5 m/s)
-    const maxSpeed = isEasy ? 40.5 : 65.5;
+    // Clamp top speed cleanly (easy: 40.5 m/s ~ 146 km/h by default, sport/track: 65.5 m/s)
+    const maxSpeed = isEasy ? this.easyTopSpeedMs : 65.5;
     const newSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     if (newSpeed > maxSpeed) {
       const cap = maxSpeed / newSpeed;

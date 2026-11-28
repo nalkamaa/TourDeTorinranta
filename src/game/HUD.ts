@@ -2,6 +2,7 @@ import { PORSCHE_PAINTS } from './GoldenHourScene';
 import type { TimeOfDay } from './NightLighting';
 import { CONTROLLER_OPTIONS, ControllerStatus, ControllerType } from './InputController';
 import { HandlingMode } from './PorschePhysics';
+import { KIDS_LEVELS, KIDS_PRACTICE, KidsCupProgress, KidsRaceOutcome, getKidsLevel } from './KidsCup';
 import { StandingRow } from './RaceDirector';
 import { LandmarkMeta, TrackMeta, UpcomingCorner } from './TrackSpline';
 
@@ -22,6 +23,21 @@ export interface HudCallbacks {
   onTeleportLandmark: (lm: LandmarkMeta) => void;
   onSelectRaceField: (opponents: number) => number;
   onSelectTimeOfDay: (tod: TimeOfDay) => TimeOfDay;
+  onSelectKidsLevel: (level: number) => KidsCupProgress;
+  onCeremonyContinue: () => void;
+}
+
+/** Kids Cup result shown on the finish screen. */
+export interface KidsFinishInfo {
+  level: number;
+  outcome: KidsRaceOutcome;
+}
+
+/** Names on the award-ceremony podium. */
+export interface PodiumEntry {
+  name: string;
+  color: string;
+  time: string;
 }
 
 /** Time-of-day choices on the start screen. */
@@ -110,6 +126,15 @@ export class HUD {
   private landmarkHideTimer = 0;
   private hudHidden = false;
   private modalIsRestart = false;
+  private handlingMode: HandlingMode = 'easy';
+  private kidsProgress: KidsCupProgress | null = null;
+  private readonly kidsSectionEl: HTMLElement;
+  private readonly kidsGridEl: HTMLElement;
+  private readonly kidsStatusEl: HTMLElement;
+  private readonly fieldSectionEl: HTMLElement;
+  private readonly ceremonyEl: HTMLElement;
+  private readonly ceremonyPodiumEl: HTMLElement;
+  private readonly raceTitleEl: HTMLElement;
 
   constructor(root: HTMLElement, private readonly callbacks: HudCallbacks) {
     this.root = root;
@@ -123,7 +148,7 @@ export class HUD {
         </div>
         <div class="hud-panel lap-box">
           <div class="lap-header">
-            <span class="lap-title">Oulu Street GP</span>
+            <span class="lap-title" id="hud-race-title">Oulu Street GP</span>
             <span class="lap-count mono" id="hud-lap">LAP 1 / 3</span>
           </div>
           <div class="lap-current mono" id="hud-time">0:00.00</div>
@@ -222,6 +247,18 @@ export class HUD {
         <div class="countdown-text mono" id="hud-countdown"></div>
       </div>
 
+      <div class="ceremony-overlay hidden" id="ceremony-overlay">
+        <div class="ceremony-top">
+          <div class="ceremony-kicker">Kids Cup • All 5 Levels Won</div>
+          <div class="ceremony-title">🏆 Oulu Grand Prix Champion! 🏆</div>
+          <div class="ceremony-sub">You beat every rival in Oulu. What a driver!</div>
+        </div>
+        <div class="ceremony-bottom">
+          <div class="hud-panel ceremony-podium" id="ceremony-podium"></div>
+          <button class="btn-primary ceremony-btn" id="btn-ceremony-continue">Continue</button>
+        </div>
+      </div>
+
       <div class="modal-overlay" id="start-modal">
         <div class="hud-panel start-card">
           <div class="start-badge" id="start-badge">Oulu Route #1 • Golden Hour Sunset</div>
@@ -290,7 +327,14 @@ export class HUD {
               </button>
             </div>
           </div>
-          <div class="handling-section">
+          <div class="handling-section kids-cup-section" id="kids-cup-section">
+            <div class="handling-section-label kids-cup-label">
+              <span>Kids Cup • Win to unlock the next level</span>
+              <span class="kids-cup-status mono" id="kids-cup-status">Level 1 / 5</span>
+            </div>
+            <div class="handling-grid kids-grid" id="kids-grid"></div>
+          </div>
+          <div class="handling-section" id="field-section">
             <div class="handling-section-label">Race Field</div>
             <div class="handling-grid" id="field-grid">
               ${RACE_FIELD_OPTIONS.map(
@@ -372,6 +416,23 @@ export class HUD {
     this.standingsEl = root.querySelector('#hud-standings')!;
     this.standingsPosEl = root.querySelector('#hud-pos')!;
     this.standingsListEl = root.querySelector('#hud-standings-list')!;
+
+    this.kidsSectionEl = root.querySelector('#kids-cup-section')!;
+    this.kidsGridEl = root.querySelector('#kids-grid')!;
+    this.kidsStatusEl = root.querySelector('#kids-cup-status')!;
+    this.fieldSectionEl = root.querySelector('#field-section')!;
+    this.ceremonyEl = root.querySelector('#ceremony-overlay')!;
+    this.ceremonyPodiumEl = root.querySelector('#ceremony-podium')!;
+    this.raceTitleEl = root.querySelector('#hud-race-title')!;
+    root.querySelector('#btn-ceremony-continue')!.addEventListener('click', () => {
+      this.hideCeremony();
+      this.callbacks.onCeremonyContinue();
+    });
+    this.kidsGridEl.addEventListener('click', (ev) => {
+      const card = (ev.target as HTMLElement).closest<HTMLButtonElement>('.kids-card');
+      if (!card || card.disabled) return;
+      this.setKidsCup(this.callbacks.onSelectKidsLevel(Number(card.dataset.level)));
+    });
 
     this.startBadgeEl = root.querySelector('#start-badge')!;
     this.sunControlEl = root.querySelector('.sun-control')!;
@@ -515,6 +576,87 @@ export class HUD {
     this.handlingCards.forEach((card, cardMode) => {
       card.classList.toggle('active', cardMode === effectiveMode);
     });
+
+    // Easy (Kids) races the Kids Cup levels; GT3 modes choose a free race field.
+    this.handlingMode = effectiveMode;
+    this.kidsSectionEl.classList.toggle('hidden', effectiveMode !== 'easy');
+    this.fieldSectionEl.classList.toggle('hidden', effectiveMode === 'easy');
+    this.refreshStartLabel();
+  }
+
+  private refreshStartLabel(): void {
+    if (!this.startBtn.disabled && !this.modalIsRestart) this.startBtn.textContent = this.startLabel();
+  }
+
+  /** Render the Kids Cup level cards (locks, stars, best results, current selection). */
+  setKidsCup(progress: KidsCupProgress): void {
+    this.kidsProgress = progress;
+    const cards = KIDS_LEVELS.map((lv) => {
+      const locked = lv.level > progress.unlocked;
+      const best = progress.best[lv.level - 1];
+      const won = best === 1;
+      const tag = locked
+        ? '🔒'
+        : won
+        ? lv.level === KIDS_LEVELS.length && progress.champion
+          ? '🏆'
+          : '⭐'
+        : best !== null
+        ? `Best P${best}`
+        : 'New';
+      const cls = [
+        'field-card',
+        'kids-card',
+        locked ? 'locked' : '',
+        won ? 'won' : '',
+        progress.selected === lv.level ? 'active' : '',
+      ].join(' ');
+      return `<button type="button" class="${cls}" data-level="${lv.level}" ${locked ? 'disabled' : ''} title="${locked ? `Win Level ${lv.level - 1} to unlock` : lv.name}">
+          <div class="handling-card-top">
+            <span class="handling-card-name">Level ${lv.level}</span>
+            <span class="handling-card-tag mono">${tag}</span>
+          </div>
+          <div class="kids-card-name">${lv.name}</div>
+          <div class="handling-card-sub">${locked ? 'Locked' : lv.sub}</div>
+        </button>`;
+    });
+    cards.push(`<button type="button" class="field-card kids-card practice ${progress.selected === KIDS_PRACTICE ? 'active' : ''}" data-level="${KIDS_PRACTICE}">
+        <div class="handling-card-top">
+          <span class="handling-card-name">Practice</span>
+          <span class="handling-card-tag mono">Solo</span>
+        </div>
+        <div class="kids-card-name">Free Drive</div>
+        <div class="handling-card-sub">Just you &amp; the Ghost</div>
+      </button>`);
+    this.kidsGridEl.innerHTML = cards.join('');
+    const wins = progress.best.filter((b) => b === 1).length;
+    this.kidsStatusEl.textContent = progress.champion ? '🏆 Champion' : `⭐ ${wins} / ${KIDS_LEVELS.length}`;
+    this.refreshStartLabel();
+  }
+
+  /** Title over the lap timer (Kids Cup level name in career races). */
+  setRaceTitle(title: string): void {
+    this.raceTitleEl.textContent = title;
+  }
+
+  /** Award ceremony overlay: champion banner + podium names. */
+  showCeremony(podium: PodiumEntry[]): void {
+    const places = ['🥇', '🥈', '🥉'];
+    this.ceremonyPodiumEl.innerHTML = podium
+      .slice(0, 3)
+      .map(
+        (p, i) =>
+          `<div class="ceremony-row place-${i + 1}"><span class="ceremony-medal">${places[i]}</span><span class="standings-swatch" style="background:${p.color}"></span><span class="ceremony-name">${p.name}</span><span class="ceremony-time mono">${p.time}</span></div>`
+      )
+      .join('');
+    this.modalEl.classList.add('hidden');
+    this.ceremonyEl.classList.remove('hidden');
+    this.root.classList.add('ceremony-active');
+  }
+
+  hideCeremony(): void {
+    this.ceremonyEl.classList.add('hidden');
+    this.root.classList.remove('ceremony-active');
   }
 
   setControllerStatus(status: ControllerStatus): void {
@@ -589,6 +731,11 @@ export class HUD {
   }
 
   private startLabel(): string {
+    if (this.handlingMode === 'easy' && this.kidsProgress) {
+      const sel = this.kidsProgress.selected;
+      if (sel === KIDS_PRACTICE) return 'Start Practice';
+      return `Start Level ${sel} • ${getKidsLevel(sel).name}`;
+    }
     return this.timeOfDay === 'night' ? 'Start Night Race' : 'Start Golden-Hour Race';
   }
 
@@ -599,7 +746,7 @@ export class HUD {
     this.startBadgeEl.textContent =
       tod === 'night' ? 'Oulu Route #1 • Night Race Under the Lamps' : 'Oulu Route #1 • Golden Hour Sunset';
     this.sunControlEl.classList.toggle('hidden', tod === 'night');
-    if (!this.startBtn.disabled && !this.modalIsRestart) this.startBtn.textContent = this.startLabel();
+    this.refreshStartLabel();
   }
 
   setRaceField(opponents: number): void {
@@ -636,7 +783,7 @@ export class HUD {
   }
 
   /** Finish screen for a race with opponents: player's result + classification. */
-  showRaceFinishModal(rows: StandingRow[], bestLap: number | null, totalLaps: number): void {
+  showRaceFinishModal(rows: StandingRow[], bestLap: number | null, totalLaps: number, kids: KidsFinishInfo | null = null): void {
     const bestStr = bestLap !== null ? this.formatTime(bestLap) : '--:--.--';
     const player = rows.find((r) => r.isPlayer);
     const pos = player?.position ?? 0;
@@ -660,9 +807,30 @@ export class HUD {
         return `<li class="${r.isPlayer ? 'is-player' : ''}"><span class="standings-p">${r.position}</span><span class="standings-swatch" style="background:${r.color}"></span><span class="standings-name">${r.name}</span><span class="standings-gap">${result}</span></li>`;
       })
       .join('');
-    this.finishSummaryEl.innerHTML = `<strong class="finish-headline">${headline}</strong> ${totalLaps} laps through Oulu. Best lap: ${bestStr}.<ol class="finish-classification mono">${classification}</ol>`;
+    let kidsLine = '';
+    let button = 'Race Again';
+    if (kids) {
+      const lv = getKidsLevel(kids.level);
+      const o = kids.outcome;
+      if (o.won && o.becameChampion) {
+        kidsLine = `<span class="kids-result win">🏆 Level ${lv.level} won — you are the Kids Cup Champion!</span>`;
+        button = 'Play Level 5 Again';
+      } else if (o.won) {
+        const next = getKidsLevel(o.nextLevel);
+        kidsLine = `<span class="kids-result win">⭐ Level ${lv.level} cleared!${
+          o.unlockedLevel ? ` Level ${next.level} unlocked: ${next.name}.` : ''
+        }</span>`;
+        button = `Next: Level ${next.level} ▶`;
+      } else {
+        kidsLine = `<span class="kids-result">Win the race (P1) to unlock ${
+          lv.level < KIDS_LEVELS.length ? `Level ${lv.level + 1}` : 'the award ceremony'
+        }. You can do it!</span>`;
+        button = `Try Level ${lv.level} Again`;
+      }
+    }
+    this.finishSummaryEl.innerHTML = `<strong class="finish-headline">${headline}</strong> ${totalLaps} laps through Oulu. Best lap: ${bestStr}.${kidsLine}<ol class="finish-classification mono">${classification}</ol>`;
     this.modalIsRestart = true;
-    this.startBtn.textContent = 'Race Again';
+    this.startBtn.textContent = button;
     this.modalEl.classList.remove('hidden');
   }
 

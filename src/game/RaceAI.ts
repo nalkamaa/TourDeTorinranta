@@ -111,9 +111,9 @@ export function buildRacingLine(track: TrackSpline, margin = 1.7): number[] {
 export function buildSpeedProfile(track: TrackSpline, car: PorschePhysics, gripMargin = 0.9): number[] {
   const n = track.count;
   const isEasy = car.handlingMode === 'easy';
-  const topSpeed = isEasy ? 40.0 : 64.0;
+  const topSpeed = isEasy ? car.easyTopSpeedMs - 0.5 : 64.0;
   const accelBase = isEasy ? 9.8 : 13.4;
-  const topRef = isEasy ? 40.5 : 65.0;
+  const topRef = isEasy ? car.easyTopSpeedMs : 65.0;
   const brakeDecel = isEasy ? 12.5 : 16.0;
   const curv = smoothedCurvatures(track, 2);
 
@@ -164,6 +164,7 @@ export class AIDriver {
 
   private profile: number[] = [];
   private profileMode: HandlingMode | null = null;
+  private profileTopSpeed = 0;
   private readonly line: number[];
   private targetLateral = 0;
   private stuckTimer = 0;
@@ -187,9 +188,14 @@ export class AIDriver {
   }
 
   private ensureProfile(): void {
-    if (this.profileMode !== this.car.handlingMode || this.profile.length !== this.track.count) {
+    if (
+      this.profileMode !== this.car.handlingMode ||
+      this.profileTopSpeed !== this.car.easyTopSpeedMs ||
+      this.profile.length !== this.track.count
+    ) {
       this.profile = buildSpeedProfile(this.track, this.car);
       this.profileMode = this.car.handlingMode;
+      this.profileTopSpeed = this.car.easyTopSpeedMs;
     }
   }
 
@@ -260,7 +266,7 @@ export class AIDriver {
 
     // --- Pace target -------------------------------------------------------------
     const variation = 1 + 0.012 * Math.sin(raceTime * 0.21 + this.lapPhase * Math.PI * 2);
-    const pace = THREE.MathUtils.clamp(this.personality.skill * this.paceScale * variation, 0.6, 1.02);
+    const pace = THREE.MathUtils.clamp(this.personality.skill * this.paceScale * variation, 0.6, 1.2);
     // Look a little ahead so braking starts on time even with pedal/actuator lag.
     const brakeLook = speed * 0.35;
     let targetSpeed = Math.min(this.sampleAt(this.profile, s), this.sampleAt(this.profile, s + brakeLook)) * pace;
