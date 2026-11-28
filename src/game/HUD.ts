@@ -25,7 +25,11 @@ export interface HudCallbacks {
   onSelectTimeOfDay: (tod: TimeOfDay) => TimeOfDay;
   onSelectKidsLevel: (level: number) => KidsCupProgress;
   onCeremonyContinue: () => void;
+  onSelectGameMode: (mode: GameMode) => GameMode;
 }
+
+/** Street Circuit (races, Kids Cup) or the Drift Academy practice pad. */
+export type GameMode = 'circuit' | 'drift';
 
 /** Kids Cup result shown on the finish screen. */
 export interface KidsFinishInfo {
@@ -135,6 +139,12 @@ export class HUD {
   private readonly ceremonyEl: HTMLElement;
   private readonly ceremonyPodiumEl: HTMLElement;
   private readonly raceTitleEl: HTMLElement;
+  private gameMode: GameMode = 'circuit';
+  private driftStartLabel = 'Start Drift Challenge';
+  private readonly modeCards = new Map<GameMode, HTMLButtonElement>();
+  private readonly startTitleEl: HTMLElement;
+  private readonly startTitleHtml: string;
+  private readonly startDescHtml: string;
 
   constructor(root: HTMLElement, private readonly callbacks: HudCallbacks) {
     this.root = root;
@@ -301,6 +311,25 @@ export class HUD {
               ).join('')}
             </div>
           </div>
+          <div class="handling-section" id="mode-section">
+            <div class="handling-section-label">Game Mode</div>
+            <div class="handling-grid mode-grid">
+              <button type="button" class="field-card mode-card active" data-mode="circuit">
+                <div class="handling-card-top">
+                  <span class="handling-card-name">Street Circuit</span>
+                  <span class="handling-card-tag mono">Race</span>
+                </div>
+                <div class="handling-card-sub">2.01 km through Oulu • Ghost • Rivals</div>
+              </button>
+              <button type="button" class="field-card mode-card mode-drift-card" data-mode="drift">
+                <div class="handling-card-top">
+                  <span class="handling-card-name">Drift Academy</span>
+                  <span class="handling-card-tag mono">Practice</span>
+                </div>
+                <div class="handling-card-sub">Harbour pad • Zones • Score &amp; Stars</div>
+              </button>
+            </div>
+          </div>
           <div class="handling-section">
             <div class="handling-section-label">Driving Assist / Handling</div>
             <div class="handling-grid" id="handling-grid">
@@ -327,6 +356,7 @@ export class HUD {
               </button>
             </div>
           </div>
+          <div id="drift-section-slot"></div>
           <div class="handling-section kids-cup-section" id="kids-cup-section">
             <div class="handling-section-label kids-cup-label">
               <span>Kids Cup • Win to unlock the next level</span>
@@ -435,6 +465,14 @@ export class HUD {
     });
 
     this.startBadgeEl = root.querySelector('#start-badge')!;
+    this.startTitleEl = root.querySelector('.start-title')!;
+    this.startTitleHtml = this.startTitleEl.innerHTML;
+    this.startDescHtml = this.finishSummaryEl.innerHTML;
+    root.querySelectorAll<HTMLButtonElement>('.mode-card').forEach((card) => {
+      const mode = card.dataset.mode as GameMode;
+      this.modeCards.set(mode, card);
+      card.addEventListener('click', () => this.setGameMode(this.callbacks.onSelectGameMode(mode)));
+    });
     this.sunControlEl = root.querySelector('.sun-control')!;
     root.querySelectorAll<HTMLButtonElement>('.tod-card').forEach((card) => {
       const tod = card.dataset.tod as TimeOfDay;
@@ -558,7 +596,7 @@ export class HUD {
     this.modalIsRestart = false;
     this.startBtn.disabled = false;
     this.startBtn.textContent = this.startLabel();
-    this.loadingEl.textContent = 'Ready at Kauppatori grid';
+    this.loadingEl.textContent = this.gameMode === 'drift' ? 'Ready on the harbour drift pad' : 'Ready at Kauppatori grid';
   }
 
   setHandlingLabel(label: string, mode?: HandlingMode): void {
@@ -579,9 +617,59 @@ export class HUD {
 
     // Easy (Kids) races the Kids Cup levels; GT3 modes choose a free race field.
     this.handlingMode = effectiveMode;
-    this.kidsSectionEl.classList.toggle('hidden', effectiveMode !== 'easy');
-    this.fieldSectionEl.classList.toggle('hidden', effectiveMode === 'easy');
+    this.refreshModeSections();
     this.refreshStartLabel();
+  }
+
+  /** Kids Cup shows for Easy circuit races, Race Field for GT3 circuit races, neither in the Drift Academy. */
+  private refreshModeSections(): void {
+    const drift = this.gameMode === 'drift';
+    this.kidsSectionEl.classList.toggle('hidden', drift || this.handlingMode !== 'easy');
+    this.fieldSectionEl.classList.toggle('hidden', drift || this.handlingMode === 'easy');
+  }
+
+  /** Switch the start screen between the street circuit and the Drift Academy. */
+  setGameMode(mode: GameMode): void {
+    this.gameMode = mode;
+    const drift = mode === 'drift';
+    this.root.classList.toggle('mode-drift', drift);
+    this.modeCards.forEach((card, key) => card.classList.toggle('active', key === mode));
+    this.refreshModeSections();
+    if (!this.startBtn.disabled) this.modalIsRestart = false;
+    if (!this.modalIsRestart) {
+      this.startTitleEl.innerHTML = drift ? 'Porsche 911 GT3<br />Oulu Drift Academy' : this.startTitleHtml;
+      this.finishSummaryEl.innerHTML = drift
+        ? 'A gymkhana loop on a harbour pad out over the sea. Slide through five colour-coded drift zones, swing the rear past the glowing clipping posts and chain your slides into a ×5 combo. Driving Assist sets the drift help: Easy = Kids Assist, Sport = Sport Assist, Track = Pro.'
+        : this.startDescHtml;
+    }
+    this.setTimeOfDay(this.timeOfDay);
+    if (!this.startBtn.disabled) this.setReady();
+  }
+
+  /** Hide the street-race HUD pieces (lap box, standings, minimap, ghost) while a drift session runs. */
+  setDriftRunning(running: boolean): void {
+    this.root.classList.toggle('drift-running', running);
+  }
+
+  getGameMode(): GameMode {
+    return this.gameMode;
+  }
+
+  /** Mount the Drift Academy options (session type, bests, badges) in the start card. */
+  mountDriftSection(el: HTMLElement): void {
+    this.root.querySelector('#drift-section-slot')!.appendChild(el);
+  }
+
+  setDriftStartLabel(label: string): void {
+    this.driftStartLabel = label;
+    this.refreshStartLabel();
+  }
+
+  /** Back to the start screen (e.g. from the Drift Academy results). */
+  showStartMenu(): void {
+    this.modalIsRestart = false;
+    this.setGameMode(this.gameMode);
+    this.modalEl.classList.remove('hidden');
   }
 
   private refreshStartLabel(): void {
@@ -731,6 +819,7 @@ export class HUD {
   }
 
   private startLabel(): string {
+    if (this.gameMode === 'drift') return this.driftStartLabel;
     if (this.handlingMode === 'easy' && this.kidsProgress) {
       const sel = this.kidsProgress.selected;
       if (sel === KIDS_PRACTICE) return 'Start Practice';
@@ -744,7 +833,13 @@ export class HUD {
     this.timeOfDay = tod;
     this.todCards.forEach((card, key) => card.classList.toggle('active', key === tod));
     this.startBadgeEl.textContent =
-      tod === 'night' ? 'Oulu Route #1 • Night Race Under the Lamps' : 'Oulu Route #1 • Golden Hour Sunset';
+      this.gameMode === 'drift'
+        ? tod === 'night'
+          ? 'Harbour Drift Pad • Night Under the Floodlights'
+          : 'Harbour Drift Pad • Golden Hour Sunset'
+        : tod === 'night'
+        ? 'Oulu Route #1 • Night Race Under the Lamps'
+        : 'Oulu Route #1 • Golden Hour Sunset';
     this.sunControlEl.classList.toggle('hidden', tod === 'night');
     this.refreshStartLabel();
   }
