@@ -5,6 +5,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { PropInstanceMeta, TrackMeta } from './TrackSpline';
+import { taillightIntensity } from './CarLights';
 
 export interface CarRig {
   root: THREE.Group;
@@ -85,11 +86,19 @@ export class GoldenHourScene {
   private sunElevationDeg = 7.5;
   private readonly sunAzimuthRad = Math.atan2(-0.45, -0.88); // WNW 297 deg
 
+  // Night mode: a high cool moon over the estuary replaces the sun as the shadow-casting key light
+  private nightMode = false;
+  readonly moonDir = new THREE.Vector3(0.55, 0.32, 0.77).normalize();
+  private playerHeadLight: THREE.SpotLight | null = null;
+  private readonly headlightMats: THREE.MeshStandardMaterial[] = [];
+
   private skyUniforms: {
     uSunDir: { value: THREE.Vector3 };
     uSunElev: { value: number };
     uTime: { value: number };
     uEnvBake: { value: number };
+    uNight: { value: number };
+    uMoonDir: { value: THREE.Vector3 };
   } | null = null;
   private skyMat: THREE.ShaderMaterial | null = null;
   private skyMesh: THREE.Mesh | null = null;
@@ -101,6 +110,8 @@ export class GoldenHourScene {
     uTime: { value: number };
     uSunDir: { value: THREE.Vector3 };
     uSunElev: { value: number };
+    uNight: { value: number };
+    uMoonDir: { value: THREE.Vector3 };
   } | null = null;
 
   private sunGlareSprite: THREE.Sprite | null = null;
@@ -213,6 +224,8 @@ export class GoldenHourScene {
       uSunElev: { value: 7.5 },
       uTime: { value: 0.0 },
       uEnvBake: { value: 0.0 },
+      uNight: { value: 0.0 },
+      uMoonDir: { value: this.moonDir.clone() },
     };
 
     this.skyMat = new THREE.ShaderMaterial({
@@ -232,6 +245,8 @@ export class GoldenHourScene {
         uniform float uSunElev;
         uniform float uTime;
         uniform float uEnvBake;
+        uniform float uNight;
+        uniform vec3 uMoonDir;
         varying vec3 vWorldDir;
 
         float hash21(vec2 p) {
@@ -289,8 +304,108 @@ export class GoldenHourScene {
           return mix(col, horizBlend, 0.28);
         }
 
+
+        // Night horizon shared 1:1 by sky dome and water: warm sodium light-pollution dome + cool moon side
+        vec3 evalNightHorizon(vec3 dir, vec3 moonD) {
+          vec3 hDir = normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.00001, 0.0, 0.0));
+          vec3 mH = normalize(vec3(moonD.x, 0.0, moonD.z) + vec3(0.00001, 0.0, 0.0));
+          float moonH = max(dot(hDir, mH), 0.0);
+          vec3 col = vec3(0.064, 0.044, 0.040);
+          col += vec3(0.018, 0.024, 0.040) * pow(moonH, 3.0);
+          return col;
+        }
+
+        // Clear Nordic autumn night: indigo zenith, stars, a cool moon and city-lit cloud bellies
+        vec3 evalNightSky(vec3 dir) {
+          vec3 moonD = normalize(uMoonDir);
+          float h = dir.y;
+          vec3 horizon = evalNightHorizon(dir, moonD);
+          if (h < 0.0) {
+            if (uEnvBake > 0.5) {
+              return mix(horizon * 0.5, vec3(0.006, 0.006, 0.008), smoothstep(0.0, -0.09, h));
+            }
+            return mix(horizon, vec3(0.004, 0.006, 0.011), smoothstep(-0.18, -0.45, h));
+          }
+
+          float hC = clamp(h, 0.0, 1.0);
+          vec3 midSky = vec3(0.013, 0.019, 0.044);
+          vec3 zenith = vec3(0.0030, 0.0058, 0.019);
+          vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.22, hC));
+          col = mix(col, zenith, smoothstep(0.16, 0.70, hC));
+
+          float moonAmt = max(dot(dir, moonD), 0.0);
+          col += vec3(0.030, 0.040, 0.070) * pow(moonAmt, 10.0);
+          col += vec3(0.090, 0.105, 0.140) * pow(moonAmt, 160.0);
+
+          float stars = 0.0;
+          if (uEnvBake < 0.5) {
+            vec3 sp = dir * 310.0;
+            vec3 cell = floor(sp);
+            vec3 f = fract(sp) - 0.5;
+            float rnd = hash21(cell.xy + cell.z * 17.13);
+            if (rnd > 0.962) {
+              vec3 off = vec3(hash21(cell.yz + 3.1), hash21(cell.zx + 7.7), hash21(cell.xy + 11.3)) - 0.5;
+              float d = length(f - off * 0.55);
+              float mag = (rnd - 0.962) / 0.038;
+              float tw = 0.72 + 0.28 * sin(uTime * (1.3 + mag * 3.1) + rnd * 91.0);
+              stars = smoothstep(0.24, 0.0, d) * (0.18 + mag * mag * 1.5) * tw;
+            }
+            stars *= smoothstep(0.05, 0.34, h) * (1.0 - pow(moonAmt, 40.0));
+          }
+
+          if (h > 0.003) {
+            vec2 cloudUV = dir.xz / (h + 0.16);
+            vec2 drift = vec2(uTime * 0.0032, uTime * 0.0012);
+            vec2 p1 = cloudUV * 0.40 + drift;
+            vec2 p2 = cloudUV * 0.90 - drift * 0.55 + vec2(4.2, -3.1);
+            float macro = fbmClouds(p1 * 0.76);
+            float billow = ridgedDetail(p2 + vec2(macro * 0.90, -macro * 0.70));
+            float rawDensity = macro * 0.64 + billow * 0.36;
+            float coverage = smoothstep(0.47, 0.71, rawDensity);
+            float cirrus = smoothstep(0.50, 0.72, fbmClouds(cloudUV * vec2(0.24, 0.82) + drift * 0.45)) * 0.26;
+            float cloudAlpha = clamp(coverage + cirrus * (1.0 - coverage * 0.62), 0.0, 1.0);
+
+            vec2 moonStep = normalize(moonD.xz + vec2(0.0001)) * 0.18;
+            float macroM = fbmClouds((p1 + moonStep) * 0.76);
+            float billowM = ridgedDetail(p2 + moonStep * 1.45 + vec2(macroM * 0.90, -macroM * 0.70));
+            float edgeDiff = clamp((rawDensity - (macroM * 0.64 + billowM * 0.36)) * 5.6 + 0.30, 0.0, 1.0);
+            float thinEdge = 1.0 - smoothstep(0.47, 0.71, rawDensity);
+
+            // Dark cloud bodies, warm sodium under-glow from the city near the horizon, silver moon-lit rims
+            vec3 cloudCol = vec3(0.008, 0.010, 0.019);
+            float lowGlow = 1.0 - smoothstep(0.02, 0.42, h);
+            cloudCol += vec3(0.070, 0.040, 0.026) * lowGlow * (0.55 + 0.45 * thinEdge);
+            cloudCol += vec3(0.050, 0.058, 0.080) * edgeDiff * (0.35 + 0.65 * thinEdge);
+            cloudCol += vec3(0.30, 0.33, 0.40) * pow(moonAmt, 9.0) * (0.25 + thinEdge * 0.9);
+
+            float mask = cloudAlpha * smoothstep(0.008, 0.14, h) * (1.0 - smoothstep(0.72, 0.99, h) * 0.22);
+            col = mix(col, cloudCol, mask * 0.92);
+            stars *= 1.0 - mask;
+
+            // Moon disc with faint maria, glowing through thin cloud
+            float disc = smoothstep(0.99978, 0.99986, moonAmt);
+            if (disc > 0.0) {
+              vec3 tangentU = normalize(cross(moonD, vec3(0.0, 1.0, 0.0)));
+              vec3 tangentV = cross(tangentU, moonD);
+              vec2 muv = vec2(dot(dir, tangentU), dot(dir, tangentV)) * 900.0;
+              float maria = valueNoise(muv * 0.9 + 3.0) * 0.6 + valueNoise(muv * 2.3) * 0.4;
+              vec3 moonCol = vec3(1.55, 1.58, 1.66) * (0.78 + 0.22 * smoothstep(0.35, 0.7, maria));
+              col = mix(col, moonCol, disc * (1.0 - mask * 0.75));
+            }
+          }
+
+          col += stars * vec3(0.86, 0.92, 1.08);
+          float horizBand = exp(-abs(h) * 20.0);
+          col = mix(col, horizon, horizBand * 0.30);
+          return col;
+        }
+
         void main() {
           vec3 dir = normalize(vWorldDir);
+          if (uNight > 0.5) {
+            gl_FragColor = vec4(evalNightSky(dir), 1.0);
+            return;
+          }
           vec3 sunD = normalize(uSunDir);
           float h = dir.y;
           float dayFrac = clamp((uSunElev - 1.5) / 22.5, 0.0, 1.0);
@@ -417,7 +532,7 @@ export class GoldenHourScene {
     }
     this.envRT = nextRT;
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.85;
+    this.scene.environmentIntensity = this.nightMode ? 1.3 : 0.85;
     pmrem.dispose();
   }
 
@@ -461,6 +576,8 @@ export class GoldenHourScene {
       uTime: { value: 0 },
       uSunDir: { value: this.sunDir.clone() },
       uSunElev: { value: 7.5 },
+      uNight: { value: 0.0 },
+      uMoonDir: { value: this.moonDir.clone() },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -477,6 +594,8 @@ export class GoldenHourScene {
         uniform float uTime;
         uniform vec3 uSunDir;
         uniform float uSunElev;
+        uniform float uNight;
+        uniform vec3 uMoonDir;
         varying vec3 vWorldPos;
 
         float hash21(vec2 p) {
@@ -525,6 +644,27 @@ export class GoldenHourScene {
           return mix(col, horizBlend, 0.28);
         }
 
+        // Night horizon shared 1:1 by sky dome and water: warm sodium light-pollution dome + cool moon side
+        vec3 evalNightHorizon(vec3 dir, vec3 moonD) {
+          vec3 hDir = normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.00001, 0.0, 0.0));
+          vec3 mH = normalize(vec3(moonD.x, 0.0, moonD.z) + vec3(0.00001, 0.0, 0.0));
+          float moonH = max(dot(hDir, mH), 0.0);
+          vec3 col = vec3(0.064, 0.044, 0.040);
+          col += vec3(0.018, 0.024, 0.040) * pow(moonH, 3.0);
+          return col;
+        }
+
+        // Reflected night sky: indigo gradient, moon glow and city-lit low cloud (matches skyMat night branch)
+        vec3 evalReflectedNightSky(vec3 R, vec3 moonD) {
+          float h = clamp(R.y, 0.0, 1.0);
+          vec3 col = mix(evalNightHorizon(R, moonD), vec3(0.013, 0.019, 0.044), smoothstep(0.0, 0.22, h));
+          col = mix(col, vec3(0.0030, 0.0058, 0.019), smoothstep(0.16, 0.70, h));
+          float moonAmt = max(dot(R, moonD), 0.0);
+          col += vec3(0.030, 0.040, 0.070) * pow(moonAmt, 10.0);
+          col += vec3(0.090, 0.105, 0.140) * pow(moonAmt, 160.0);
+          return col;
+        }
+
         // Sample reflected golden-hour sky & backlit cloud hues matching skyMat
         vec3 evalReflectedSky(vec3 R, vec3 sunD, float dayFrac, float dist) {
           float h = clamp(R.y, 0.0, 1.0);
@@ -559,9 +699,10 @@ export class GoldenHourScene {
           vec3 toCam = cameraPosition - vWorldPos;
           float dist = length(toCam);
           vec3 V = toCam / max(dist, 0.001);
-          vec3 L = normalize(uSunDir);
+          bool night = uNight > 0.5;
+          vec3 L = night ? normalize(uMoonDir) : normalize(uSunDir);
           vec3 viewDir = -V;
-          vec3 horizonCol = evalHorizonHaze(viewDir, L, dayFrac);
+          vec3 horizonCol = night ? evalNightHorizon(viewDir, L) : evalHorizonHaze(viewDir, L, dayFrac);
 
           // Fast early-out for far horizon water pixels (zero wasted FBM ALU on 5400m outer skirt!)
           if (dist > 1950.0) {
@@ -603,7 +744,8 @@ export class GoldenHourScene {
           vec3 N = normalize(vec3(-grad.x, 1.0, -grad.y));
 
           // Strictly clamped Oulu estuary coastal shallows (finite Torinranta quay segment + island shores only!)
-          vec3 deepWater    = mix(vec3(0.012, 0.028, 0.062), vec3(0.032, 0.095, 0.170), dayFrac);
+          vec3 deepWater    = night ? vec3(0.0025, 0.0045, 0.009) : mix(vec3(0.012, 0.028, 0.062), vec3(0.032, 0.095, 0.170), dayFrac);
+          float quayLampGlint = 0.0;
           vec3 waterBody = deepWater;
           if (dist < 950.0) {
             float dQuay = distToSegment(p, vec2(-426.0, 114.0), vec2(-208.0, -228.0));
@@ -617,7 +759,23 @@ export class GoldenHourScene {
                 max(1.0 - smoothstep(80.0, 175.0, dPikisaari), 1.0 - smoothstep(32.0, 80.0, dLinnansaari))
               )
             );
-            vec3 shallowWater = mix(vec3(0.026, 0.048, 0.062), vec3(0.056, 0.130, 0.148), dayFrac);
+            vec3 shallowWater = night ? vec3(0.006, 0.008, 0.010) : mix(vec3(0.026, 0.048, 0.062), vec3(0.056, 0.130, 0.148), dayFrac);
+            if (night && dQuay < 120.0) {
+              // Mirror-streak reflections of the Torinranta quay street lamps (one virtual lamp every ~22 m)
+              vec2 qa = vec2(-426.0, 114.0);
+              vec2 qb = vec2(-208.0, -228.0);
+              float qLen = length(qb - qa);
+              float tq = clamp(dot(p - qa, qb - qa) / (qLen * qLen), 0.0, 1.0);
+              float tLamp = clamp(floor(tq * qLen / 22.0 + 0.5) * 22.0 / qLen, 0.0, 1.0);
+              vec2 lampXZ = mix(qa, qb, tLamp);
+              quayLampGlint = 1.0 - smoothstep(12.0, 120.0, dQuay);
+              vec3 Lq = normalize(vec3(lampXZ.x - p.x, 6.5, lampXZ.y - p.y));
+              quayLampGlint *= 1.0 / (1.0 + length(lampXZ - p) * 0.02);
+              vec3 Hq = normalize(Lq + normalize(cameraPosition - vWorldPos));
+              vec3 Nq = normalize(vec3(-grad.x, 1.0, -grad.y));
+              float nh = max(dot(Nq, Hq), 0.0);
+              quayLampGlint *= pow(nh, 260.0) * 2.2 + pow(nh, 46.0) * 0.16;
+            }
             waterBody = mix(deepWater, shallowWater, clamp(shoreNear * 0.42, 0.0, 1.0));
           }
 
@@ -626,7 +784,7 @@ export class GoldenHourScene {
           float fresnel = 0.028 + 0.972 * pow(1.0 - NdotV, 4.6);
           vec3 R = reflect(-V, N);
           R.y = max(R.y, 0.002);
-          vec3 skyRefl = evalReflectedSky(R, L, dayFrac, dist);
+          vec3 skyRefl = night ? evalReflectedNightSky(R, L) : evalReflectedSky(R, L, dayFrac, dist);
 
           vec3 col = mix(waterBody, skyRefl, clamp(fresnel * 0.90 + 0.06, 0.0, 1.0));
 
@@ -636,8 +794,9 @@ export class GoldenHourScene {
           float glitterTight = pow(NdotH, 480.0) * 2.4;
           float glitterMid   = pow(NdotH, 76.0) * 0.50;
           float glitterBroad = pow(NdotH, 18.0) * 0.11;
-          vec3 sunTint = mix(vec3(1.20, 0.54, 0.12), vec3(1.12, 0.82, 0.42), dayFrac);
+          vec3 sunTint = night ? vec3(0.34, 0.38, 0.46) : mix(vec3(1.20, 0.54, 0.12), vec3(1.12, 0.82, 0.42), dayFrac);
           col += sunTint * (glitterTight + glitterMid + glitterBroad) * smoothstep(0.0, 0.25, L.y + 0.12);
+          col += vec3(1.25, 0.62, 0.22) * quayLampGlint;
 
           // Seamless directional horizon melt matching skyMat 1:1 (zero seam at any camera height!)
           float fogFactor = 1.0 - exp(-pow(dist * 0.00024, 2.0));
@@ -720,6 +879,8 @@ export class GoldenHourScene {
       this.lampGlowMat.emissiveIntensity = THREE.MathUtils.lerp(2.8, 0.45, dayFrac);
     }
 
+    this.applyTimeOfDayOverrides();
+
     // Re-bake PMREM immediately when requested (debug hook) or debounced after slider settles
     if (immediateEnvRebake) {
       if (this.pmremRebakeTimer !== null) {
@@ -740,6 +901,53 @@ export class GoldenHourScene {
 
   getSunElevationDeg(): number {
     return this.sunElevationDeg;
+  }
+
+  isNight(): boolean {
+    return this.nightMode;
+  }
+
+  /** Switch between the golden-hour sunset and the moon-lit night scene (re-bakes the environment map). */
+  setNightMode(night: boolean): void {
+    if (night === this.nightMode) return;
+    this.nightMode = night;
+    if (this.skyUniforms) this.skyUniforms.uNight.value = night ? 1 : 0;
+    if (this.waterUniforms) this.waterUniforms.uNight.value = night ? 1 : 0;
+    this.setSunElevationDeg(this.sunElevationDeg, true);
+  }
+
+  /** Direction toward the current shadow-casting key light (sun by day, moon at night). */
+  private get keyLightDir(): THREE.Vector3 {
+    return this.nightMode ? this.moonDir : this.sunDir;
+  }
+
+  /** Night look: cool moonlight key, deep blue ambient, lit windows & lamps, stronger bloom. */
+  private applyTimeOfDayOverrides(): void {
+    const night = this.nightMode;
+    if (this.sunGlareSprite) this.sunGlareSprite.visible = !night;
+    if (this.playerHeadLight) this.playerHeadLight.visible = !night;
+    for (const mat of this.headlightMats) mat.emissiveIntensity = night ? 7.0 : 2.6;
+    this.bloomPass.strength = night ? 0.46 : 0.22;
+    this.bloomPass.radius = night ? 0.52 : 0.38;
+    this.bloomPass.threshold = night ? 0.92 : 1.05;
+    this.renderer.toneMappingExposure = night ? 1.12 : 1.04;
+    if (!night) return;
+
+    this.sunLight.color.setRGB(0.56, 0.66, 0.96);
+    this.sunLight.intensity = 0.42;
+    this.hemiLight.color.setRGB(0.18, 0.22, 0.36);
+    this.hemiLight.groundColor.setRGB(0.030, 0.024, 0.020);
+    this.hemiLight.intensity = 0.42;
+    this.scene.environmentIntensity = 1.3;
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.setRGB(0.046, 0.036, 0.036);
+    }
+    for (const item of this.windowEmissiveMats) {
+      item.mat.emissiveIntensity = Math.min(0.95, item.baseIntensity * 2.9);
+    }
+    if (this.lampGlowMat) {
+      this.lampGlowMat.emissiveIntensity = 5.5;
+    }
   }
 
   // =========================================================================
@@ -2759,6 +2967,7 @@ export class GoldenHourScene {
           } else if (std.name === 'Mat_HeadlightDRL' || std.name === 'Mat_Headlight') {
             std.emissive.set('#fff4dc');
             std.emissiveIntensity = 2.6;
+            if (!this.headlightMats.includes(std)) this.headlightMats.push(std);
             std.needsUpdate = true;
           } else if (std.name === 'Mat_HeadlightGlass') {
             std.transparent = true;
@@ -2834,6 +3043,7 @@ export class GoldenHourScene {
     headLight.castShadow = false;
     bodyGroup.add(headLight);
     bodyGroup.add(headLight.target);
+    this.playerHeadLight = headLight;
 
     this.scene.add(carRoot);
     this.carRig = { root: carRoot, bodyGroup, wheels, paintMat, taillightMat };
@@ -2891,38 +3101,39 @@ export class GoldenHourScene {
       this.waterUniforms.uTime.value = timeSec;
     }
 
+    const keyDir = this.keyLightDir;
     // Snap directional shadow camera strictly in light-space texel increments to prevent shadow edge shimmer
     const texelSize = (76 * 2) / 2048;
-    this.tmpLightRight.crossVectors(this.tmpWorldUp, this.sunDir).normalize();
-    this.tmpLightUp.crossVectors(this.sunDir, this.tmpLightRight).normalize();
+    this.tmpLightRight.crossVectors(this.tmpWorldUp, keyDir).normalize();
+    this.tmpLightUp.crossVectors(keyDir, this.tmpLightRight).normalize();
 
     const uCoord = Math.round(focusPos.dot(this.tmpLightRight) / texelSize) * texelSize;
     const vCoord = Math.round(focusPos.dot(this.tmpLightUp) / texelSize) * texelSize;
-    const wCoord = focusPos.dot(this.sunDir);
+    const wCoord = focusPos.dot(keyDir);
 
     const tx =
       this.tmpLightRight.x * uCoord +
       this.tmpLightUp.x * vCoord +
-      this.sunDir.x * wCoord;
+      keyDir.x * wCoord;
     const ty =
       this.tmpLightRight.y * uCoord +
       this.tmpLightUp.y * vCoord +
-      this.sunDir.y * wCoord;
+      keyDir.y * wCoord;
     const tz =
       this.tmpLightRight.z * uCoord +
       this.tmpLightUp.z * vCoord +
-      this.sunDir.z * wCoord;
+      keyDir.z * wCoord;
 
     this.sunLight.target.position.set(tx, ty, tz);
     this.sunLight.position.set(
-      tx + this.sunDir.x * 130,
-      ty + this.sunDir.y * 130,
-      tz + this.sunDir.z * 130
+      tx + keyDir.x * 130,
+      ty + keyDir.y * 130,
+      tz + keyDir.z * 130
     );
 
     if (this.carRig?.taillightMat) {
       this.carRig.taillightMat.emissive.set('#ff0a12');
-      this.carRig.taillightMat.emissiveIntensity = braking ? 4.4 : 1.55;
+      this.carRig.taillightMat.emissiveIntensity = taillightIntensity(braking, this.nightMode);
     }
 
     // Drive authentic glowing 3D GT3 carbon-ceramic brake rotors under heavy braking (concept_03)
