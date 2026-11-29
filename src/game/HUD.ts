@@ -18,6 +18,7 @@ export interface HudCallbacks {
   onToggleHandling: () => string;
   onSelectHandling: (mode: HandlingMode) => string;
   onResetCar: () => void;
+  onExitToMenu: () => void;
   onToggleAudio: () => boolean;
   onSelectPaint: (hex: string) => void;
   onSunElevation: (deg: number) => void;
@@ -217,6 +218,7 @@ export class HUD {
           <button class="hud-btn" id="btn-photo" title="Free-Cam Photo Mode (P)">Photo (P)</button>
           <button class="hud-btn" id="btn-ghost" title="Cycle Ghost (G)">Ghost: 1:00 Pace</button>
           <button class="hud-btn" id="btn-reset" title="Reset to Track (R)">Reset</button>
+          <button class="hud-btn" id="btn-menu" title="Back to Main Menu (Esc)">Menu (Esc)</button>
           <button class="hud-btn" id="btn-audio" title="Toggle Sound (M)">Sound: On</button>
         </div>
       </div>
@@ -238,7 +240,7 @@ export class HUD {
       <div class="hud-bottom-left hud-panel">
         <div class="controls-kb" id="controls-kb">
           <div><kbd>W</kbd>/<kbd>↑</kbd> Throttle &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> Brake &nbsp; <kbd>A</kbd><kbd>D</kbd> Steer &nbsp; <kbd>Space</kbd> Drift</div>
-          <div><kbd>V</kbd> Mode &nbsp; <kbd>C</kbd> Cam &nbsp; <kbd>P</kbd> Photo &nbsp; <kbd>G</kbd> Ghost &nbsp; <kbd>R</kbd> Reset &nbsp; <kbd>M</kbd> Sound &nbsp; <kbd>H</kbd> HUD</div>
+          <div><kbd>V</kbd> Mode &nbsp; <kbd>C</kbd> Cam &nbsp; <kbd>P</kbd> Photo &nbsp; <kbd>G</kbd> Ghost &nbsp; <kbd>R</kbd> Reset &nbsp; <kbd>Esc</kbd> Menu &nbsp; <kbd>M</kbd> Sound &nbsp; <kbd>H</kbd> HUD</div>
         </div>
         <div class="controls-wheel hidden" id="controls-wheel">
           <div class="wheel-telemetry-header">
@@ -260,7 +262,7 @@ export class HUD {
             </div>
           </div>
           <div><kbd>Wheel</kbd> Steer &nbsp; <kbd>R-Pedal</kbd> Gas &nbsp; <kbd>L-Pedal</kbd> Brake &nbsp; <kbd>A</kbd>/<kbd>B</kbd>/<kbd>RB</kbd> Drift</div>
-          <div><kbd>Manettino</kbd>/<kbd>X</kbd> Mode &nbsp; <kbd>Y</kbd> Cam &nbsp; <kbd>LB</kbd> Ghost &nbsp; <kbd>Back</kbd> Reset</div>
+          <div><kbd>Manettino</kbd>/<kbd>X</kbd> Mode &nbsp; <kbd>Y</kbd> Cam &nbsp; <kbd>LB</kbd> Ghost &nbsp; <kbd>Back</kbd> Reset (hold: Menu)</div>
         </div>
       </div>
 
@@ -593,6 +595,10 @@ export class HUD {
       this.setGhostLabel(this.callbacks.onCycleGhost());
     });
     root.querySelector('#btn-reset')!.addEventListener('click', () => this.callbacks.onResetCar());
+    root.querySelector('#btn-menu')!.addEventListener('click', (e) => {
+      (e.currentTarget as HTMLElement).blur(); // keep Enter / Space for starting the next run
+      this.callbacks.onExitToMenu();
+    });
     this.audioBtn.addEventListener('click', () => {
       this.setAudioMuted(this.callbacks.onToggleAudio());
     });

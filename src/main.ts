@@ -486,6 +486,10 @@ async function bootstrap(): Promise<void> {
       if (!physics) return;
       resetCarToTrack();
     },
+    onExitToMenu: () => {
+      if (!physics) return;
+      exitToMenu();
+    },
   });
 
   /** R / Back / Reset button: put the car back on the course; drift zones are not graded across a reset. */
@@ -537,6 +541,9 @@ async function bootstrap(): Promise<void> {
     },
     onResetCar: () => {
       if (physics) resetCarToTrack();
+    },
+    onExitToMenu: () => {
+      exitToMenu();
     },
     onToggleAudio: () => audio.toggleMute(),
     onSelectPaint: (hex) => {
@@ -838,6 +845,38 @@ async function bootstrap(): Promise<void> {
     if ((result.newBest && scorer.total > 0) || result.newBadges.includes('three-stars')) audio.playFanfare();
   }
 
+  /**
+   * Esc / wheel Back: leave whatever is running (race, countdown, drift session, results, podium drive,
+   * award ceremony, photo mode) and return to the start menu with the grid ready for the next run.
+   * Unfinished runs are not recorded. Returns false when already on the menu.
+   */
+  function exitToMenu(): boolean {
+    if (!physics || (racePhase === 'menu' && !cameraRig.photoMode)) return false;
+    if (ceremony?.active) stopCeremony();
+    endPodiumDrive();
+    if (cameraRig.photoMode) {
+      cameraRig.photoMode = false;
+      hud.setPhotoMode(false);
+    }
+    debugPhotoCam = null;
+    keys.clear();
+    driftScorer = null;
+    driftHud.setVisible(false);
+    driftHud.hideResults();
+    hud.setDriftRunning(false);
+    hud.hideCeremony();
+    visualFX.reset();
+    audio.updateOpponents([], null);
+    racePhase = 'menu';
+    countdownTimer = 0;
+    previewGrid();
+    syncCarRigFromPhysics();
+    cameraRig.reset(physics.position, physics.getForwardVector());
+    hud.setCameraLabel(cameraRig.getLabel());
+    hud.showStartMenu();
+    return true;
+  }
+
   function togglePhotoMode(): boolean {
     if (!physics) return false;
     debugPhotoCam = null;
@@ -983,8 +1022,9 @@ async function bootstrap(): Promise<void> {
       hud.toggleHudHidden();
     } else if (e.code === 'KeyR' && physics && racePhase === 'racing' && !cameraRig.photoMode) {
       resetCarToTrack();
-    } else if (e.code === 'Escape' && physics && gameMode === 'drift' && driftScorer && (racePhase === 'racing' || racePhase === 'countdown')) {
-      endDriftSession();
+    } else if (e.code === 'Escape' && physics) {
+      e.preventDefault();
+      exitToMenu();
     } else if (e.code === 'KeyM') {
       hud.setAudioMuted(audio.toggleMute());
     } else if (e.code === 'Enter' && physics && racePhase === 'podium') {
@@ -1020,10 +1060,7 @@ async function bootstrap(): Promise<void> {
     onSelectKind: (kind) => setDriftKind(kind),
     onRetry: () => startRace(),
     onMenu: () => {
-      racePhase = 'menu';
-      driftScorer = null;
-      previewGrid();
-      hud.showStartMenu();
+      exitToMenu();
     },
   });
   hud.mountDriftSection(driftHud.section);
