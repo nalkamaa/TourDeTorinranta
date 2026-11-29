@@ -40,6 +40,11 @@ export interface CarTelemetry {
 }
 
 const GRAVITY = 9.81;
+/** 911 body footprint for barrier checks (approx. 4.57 m x 1.85 m). */
+const FOOTPRINT_HALF_LENGTH = 2.28;
+const FOOTPRINT_HALF_WIDTH = 0.925;
+/** Corners may touch this far short of the barrier line, so an aligned car is unaffected. */
+const FOOTPRINT_BARRIER_MARGIN = 0.05;
 
 /**
  * C1-continuous Pacejka-inspired lateral tire grip curve.
@@ -1088,71 +1093,115 @@ export class PorschePhysics {
     this.trackHintIdx = sample.index;
     this.simPosition.y = sample.elevation;
 
+    // 8a. Centre-line limit: the barrier glide keeps the car's centre inside the usable width.
     const maxLat = this.maxLateralOffset;
     if (Math.abs(sample.lateralOffset) > maxLat) {
       const sign = Math.sign(sample.lateralOffset); // +1 right barrier, -1 left barrier
       const excess = Math.abs(sample.lateralOffset) - maxLat;
-
-      // Push cleanly back inside barrier
       this.simPosition.x -= sample.right.x * sign * excess;
       this.simPosition.z -= sample.right.z * sign * excess;
-
-      // Decompose velocity along barrier normal & tangent
-      const vDotRight = this.velocity.x * sample.right.x + this.velocity.z * sample.right.z;
-      const vDotTang = this.velocity.x * sample.tangent.x + this.velocity.z * sample.tangent.z;
-      const vNormalOut = vDotRight * sign; // > 0 moving INTO wall
-
-      if (vNormalOut > 0) {
-        const speedBefore = Math.hypot(vDotTang, vNormalOut);
-        const impactSin = vNormalOut / Math.max(speedBefore, 1.0);
-
-        // Angle-scaled one-shot impact scrub (shallow brush barely slows; oblique hit scrubs smoothly)
-        // Easy mode: max impact scrub 0.10; Sport/Track: 0.30
-        const maxImpactScrub = isEasy ? 0.10 : 0.30;
-        const impactScrub = vNormalOut > 1.5 ? Math.min(maxImpactScrub, 0.25 * Math.pow(impactSin, 1.35)) : 0;
-        const keptTang = vDotTang * (1.0 - impactScrub);
-        const sepInward = Math.min(0.28, vNormalOut * 0.03);
-
-        this.velocity.x = sample.tangent.x * keptTang - sample.right.x * sign * sepInward;
-        this.velocity.z = sample.tangent.z * keptTang - sample.right.z * sign * sepInward;
-
-        if (vNormalOut > 1.1 && this.wallHitCooldown <= 0) {
-          this.wallHits += 1;
-          this.wallHitCooldown = 0.45;
-        }
-        this.wallImpact = Math.max(this.wallImpact, THREE.MathUtils.clamp(vNormalOut / 15.0, 0, 1));
-      }
-
-      // Continuous barrier scrape friction (easy: 1.2 * dt; sport/track: 2.8 * dt)
-      const curTang = this.velocity.x * sample.tangent.x + this.velocity.z * sample.tangent.z;
-      const scrapeRate = isEasy ? 1.2 : 2.8;
-      const scrapeDecel = scrapeRate * dt;
-      if (Math.abs(curTang) > scrapeDecel) {
-        const sc = (Math.abs(curTang) - scrapeDecel) / Math.abs(curTang);
-        this.velocity.x *= sc;
-        this.velocity.z *= sc;
-      }
-
-      // Smooth dt-scaled yaw alignment ONLY when nose points into the barrier
-      const postFwdX = -Math.sin(this.simYaw);
-      const postFwdZ = -Math.cos(this.simYaw);
-      const noseIntoWall = (postFwdX * sample.right.x + postFwdZ * sample.right.z) * sign;
-      if (noseIntoWall > 0.015) {
-        const wallYaw = Math.atan2(-sample.tangent.x, -sample.tangent.z);
-        const yawDiff = shortAngleDiff(this.simYaw, wallYaw);
-        const alignRate = isEasy ? 10.0 : 6.5;
-        this.simYaw += yawDiff * (1 - Math.exp(-alignRate * dt));
-        this.yawRate *= Math.exp(-9.0 * dt);
-      }
-
-      this.wallContact = true;
+      this.applyBarrierContact(sample, sign, dt, isEasy);
       // Re-project so lastSample has exact post-push lateralOffset (never stale > maxLat)
       sample = this.track.projectPoint(this.simPosition, this.trackHintIdx);
       sample.lateralOffset = THREE.MathUtils.clamp(sample.lateralOffset, -maxLat, maxLat);
       this.simPosition.y = sample.elevation;
     }
 
+    // 8b. Body footprint: a yawed car (sideways drift) has its rear corners further out than its centre,
+    // so the corners must stay inside the barrier line too. Push the whole car in by the worst corner's excess.
+    const footprint = this.worstFootprintBarrierExcess();
+    if (footprint !== null) {
+      const { corner, excess, sign } = footprint;
+      this.simPosition.x -= corner.right.x * sign * excess;
+      this.simPosition.z -= corner.right.z * sign * excess;
+      this.applyBarrierContact(corner, sign, dt, isEasy);
+      sample = this.track.projectPoint(this.simPosition, this.trackHintIdx);
+      this.simPosition.y = sample.elevation;
+    }
+
     this.lastSample = sample;
+  }
+
+  /**
+   * Worst barrier intrusion among the four body corners (null when all corners are inside).
+   * Uses the rotated 911 footprint (half length / half width) around the car centre.
+   */
+  private worstFootprintBarrierExcess(): { corner: TrackSample; excess: number; sign: number } | null {
+    const fwdX = -Math.sin(this.simYaw);
+    const fwdZ = -Math.cos(this.simYaw);
+    const rightX = Math.cos(this.simYaw);
+    const rightZ = -Math.sin(this.simYaw);
+    const limit = this.track.halfWidth - FOOTPRINT_BARRIER_MARGIN;
+    const probe = new THREE.Vector3();
+    let worst: { corner: TrackSample; excess: number; sign: number } | null = null;
+    for (const along of [-FOOTPRINT_HALF_LENGTH, FOOTPRINT_HALF_LENGTH]) {
+      for (const across of [-FOOTPRINT_HALF_WIDTH, FOOTPRINT_HALF_WIDTH]) {
+        probe.set(
+          this.simPosition.x + fwdX * along + rightX * across,
+          this.simPosition.y,
+          this.simPosition.z + fwdZ * along + rightZ * across
+        );
+        const corner = this.track.projectPoint(probe, this.trackHintIdx);
+        const excess = Math.abs(corner.lateralOffset) - limit;
+        if (excess > 0 && (worst === null || excess > worst.excess)) {
+          worst = { corner, excess, sign: Math.sign(corner.lateralOffset) };
+        }
+      }
+    }
+    return worst;
+  }
+
+  /** Shared barrier response: kill the outward velocity, scrub the rest, damp scrape and align the nose. */
+  private applyBarrierContact(sample: TrackSample, sign: number, dt: number, isEasy: boolean): void {
+    // Decompose velocity along barrier normal & tangent
+    const vDotRight = this.velocity.x * sample.right.x + this.velocity.z * sample.right.z;
+    const vDotTang = this.velocity.x * sample.tangent.x + this.velocity.z * sample.tangent.z;
+    const vNormalOut = vDotRight * sign; // > 0 moving INTO wall
+
+    if (vNormalOut > 0) {
+      const speedBefore = Math.hypot(vDotTang, vNormalOut);
+      const impactSin = vNormalOut / Math.max(speedBefore, 1.0);
+
+      // Angle-scaled one-shot impact scrub (shallow brush barely slows; oblique hit scrubs smoothly)
+      // Easy mode: max impact scrub 0.10; Sport/Track: 0.30
+      const maxImpactScrub = isEasy ? 0.10 : 0.30;
+      const impactScrub = vNormalOut > 1.5 ? Math.min(maxImpactScrub, 0.25 * Math.pow(impactSin, 1.35)) : 0;
+      const keptTang = vDotTang * (1.0 - impactScrub);
+      const sepInward = Math.min(0.28, vNormalOut * 0.03);
+
+      this.velocity.x = sample.tangent.x * keptTang - sample.right.x * sign * sepInward;
+      this.velocity.z = sample.tangent.z * keptTang - sample.right.z * sign * sepInward;
+
+      if (vNormalOut > 1.1 && this.wallHitCooldown <= 0) {
+        this.wallHits += 1;
+        this.wallHitCooldown = 0.45;
+      }
+      this.wallImpact = Math.max(this.wallImpact, THREE.MathUtils.clamp(vNormalOut / 15.0, 0, 1));
+    }
+
+    // Continuous barrier scrape friction (easy: 1.2 * dt; sport/track: 2.8 * dt)
+    const curTang = this.velocity.x * sample.tangent.x + this.velocity.z * sample.tangent.z;
+    const scrapeRate = isEasy ? 1.2 : 2.8;
+    const scrapeDecel = scrapeRate * dt;
+    if (Math.abs(curTang) > scrapeDecel) {
+      const sc = (Math.abs(curTang) - scrapeDecel) / Math.abs(curTang);
+      this.velocity.x *= sc;
+      this.velocity.z *= sc;
+    }
+
+    // Smooth dt-scaled yaw alignment ONLY when nose points into the barrier
+    const postFwdX = -Math.sin(this.simYaw);
+    const postFwdZ = -Math.cos(this.simYaw);
+    const noseIntoWall = (postFwdX * sample.right.x + postFwdZ * sample.right.z) * sign;
+    if (noseIntoWall > 0.015) {
+      const wallYaw = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+      const yawDiff = shortAngleDiff(this.simYaw, wallYaw);
+      const alignRate = isEasy ? 10.0 : 6.5;
+      this.simYaw += yawDiff * (1 - Math.exp(-alignRate * dt));
+      this.yawRate *= Math.exp(-9.0 * dt);
+    }
+
+    this.wallContact = true;
   }
 
   /** Suspension attitude, G telemetry, wheel spin and the PDK gearbox after a fixed step. */
