@@ -4,7 +4,23 @@ import { CameraMode, CameraRig } from './game/CameraRig';
 import { EngineAudio } from './game/EngineAudio';
 import { GhostCar } from './game/GhostCar';
 import { CarRig, GoldenHourScene, PORSCHE_PAINTS } from './game/GoldenHourScene';
-import { HUD, KidsFinishInfo, PodiumEntry } from './game/HUD';
+import { GameMode, HUD, KidsFinishInfo, PodiumEntry } from './game/HUD';
+import { buildDriftArena } from './game/DriftArena';
+import { DriftArenaScene } from './game/DriftArenaScene';
+import { DriftHUD } from './game/DriftHUD';
+import {
+  DRIFT_ASSIST_VALUE,
+  DRIFT_STORAGE_KEY,
+  DriftAssistLevel,
+  DriftProgress,
+  DriftScorer,
+  DriftSessionKind,
+  driftLevelFor,
+  freshDriftProgress,
+  parseDriftProgress,
+  recordDriftRun,
+  serializeDriftProgress,
+} from './game/DriftScoring';
 import { AwardCeremony } from './game/AwardCeremony';
 import {
   KIDS_CUP_STORAGE_KEY,
@@ -28,6 +44,7 @@ import { OPPONENT_ROSTER, cloneCarRig, pickOpponentPaints, setTaillights, syncRi
 import { AIDriver, TrafficCar, buildRacingLine, handlingPaceScale } from './game/RaceAI';
 import { RaceDirector, RaceEntrant, StandingRow, buildGrid } from './game/RaceDirector';
 import { NightCarState, NightLights, TIME_OF_DAY_STORAGE_KEY, TimeOfDay, parseTimeOfDay } from './game/NightLighting';
+import { DriftAutopilot } from './game/DriftAutopilot';
 
 interface OuluDebugStats {
   fps: number;
@@ -132,6 +149,39 @@ interface OuluDebugAPI {
   selectKidsLevel: (level: number) => KidsCupProgress;
   showCeremony: () => boolean;
   endCeremony: () => void;
+  // Drift Academy
+  setGameMode: (mode: GameMode) => GameMode;
+  setDriftKind: (kind: DriftSessionKind) => DriftSessionKind;
+  getDriftState: () => OuluDriftState;
+  getDriftProgress: () => DriftProgress;
+  setDriftProgress: (progress: Partial<DriftProgress> | null) => DriftProgress;
+  endDriftSession: () => void;
+  setDriftAutopilot: (enabled: boolean) => boolean;
+  /** QA: shorten the running drift challenge clock (seconds left). */
+  setDriftTimeLeft: (seconds: number) => number | null;
+}
+
+interface OuluDriftState {
+  gameMode: GameMode;
+  racePhase: string;
+  level: DriftAssistLevel;
+  assist: number | null;
+  kind: DriftSessionKind;
+  score: number;
+  liveScore: number;
+  chain: number;
+  multiplier: number;
+  drifting: boolean;
+  angleDeg: number;
+  timeLeft: number | null;
+  stars: number;
+  zone: string | null;
+  stats: DriftScorer['stats'] | null;
+  speedKmh: number;
+  s: number;
+  lateral: number;
+  wallHits: number;
+  pos: [number, number, number];
 }
 
 declare global {
@@ -209,6 +259,40 @@ function formatRaceTime(sec: number): string {
   return `${m}:${s.toFixed(2).padStart(5, '0')}`;
 }
 
+const GAME_MODE_STORAGE_KEY = 'oulu_game_mode';
+
+function loadSavedGameMode(): GameMode {
+  try {
+    return localStorage.getItem(GAME_MODE_STORAGE_KEY) === 'drift' ? 'drift' : 'circuit';
+  } catch {
+    return 'circuit';
+  }
+}
+
+function saveGameMode(mode: GameMode): void {
+  try {
+    localStorage.setItem(GAME_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore sandbox errors
+  }
+}
+
+function loadDriftProgress(): DriftProgress {
+  try {
+    return parseDriftProgress(localStorage.getItem(DRIFT_STORAGE_KEY));
+  } catch {
+    return freshDriftProgress();
+  }
+}
+
+function saveDriftProgress(p: DriftProgress): void {
+  try {
+    localStorage.setItem(DRIFT_STORAGE_KEY, serializeDriftProgress(p));
+  } catch {
+    // Ignore sandbox errors
+  }
+}
+
 function loadSavedTimeOfDay(): TimeOfDay {
   try {
     return parseTimeOfDay(localStorage.getItem(TIME_OF_DAY_STORAGE_KEY));
@@ -283,6 +367,20 @@ async function bootstrap(): Promise<void> {
   let ceremony: AwardCeremony | null = null;
   const ceremonyFocus = new THREE.Vector3();
 
+  // Drift Academy: a second car physics on the harbour drift pad. `physics` points at whichever car the
+  // chosen game mode drives, so controls, reset and handling changes always act on the visible car.
+  let gameMode: GameMode = loadSavedGameMode();
+  const driftLayout = buildDriftArena();
+  const driftTrack = new TrackSpline(driftLayout.meta);
+  let streetPhysics: PorschePhysics;
+  let driftPhysics: PorschePhysics;
+  let driftScene: DriftArenaScene;
+  let driftHud: DriftHUD;
+  let driftScorer: DriftScorer | null = null;
+  let driftProgress = loadDriftProgress();
+  let driftWallHits = 0;
+  let driftAutopilot = false;
+
   /** Level chosen on the start screen, when Easy (Kids) mode races the Kids Cup. */
   function selectedKidsLevel(): KidsLevel | null {
     if (physics?.handlingMode !== 'easy' || kidsProgress.selected === KIDS_PRACTICE) return null;
@@ -298,6 +396,11 @@ async function bootstrap(): Promise<void> {
   function afterHandlingChange(): void {
     saveHandlingMode(physics.handlingMode);
     hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
+    if (gameMode === 'drift') {
+      applyDriftSetup();
+      // A new assist level is a new run: restart rather than mix levels in one score.
+      if (driftScorer && (racePhase === 'racing' || racePhase === 'countdown')) startDrift();
+    }
     previewGrid();
   }
 
@@ -333,10 +436,16 @@ async function bootstrap(): Promise<void> {
     },
     onResetCar: () => {
       if (!physics) return;
-      physics.resetToNearestTrack();
-      visualFX?.reset();
+      resetCarToTrack();
     },
   });
+
+  /** R / Back / Reset button: put the car back on the course; drift zones are not graded across a reset. */
+  function resetCarToTrack(): void {
+    physics.resetToNearestTrack();
+    visualFX?.reset();
+    driftScorer?.resync();
+  }
 
   const hud = new HUD(hudRoot, {
     onStartRace: () => startRace(),
@@ -379,8 +488,7 @@ async function bootstrap(): Promise<void> {
       return physics.getHandlingLabel();
     },
     onResetCar: () => {
-      if (physics) physics.resetToNearestTrack();
-      visualFX?.reset();
+      if (physics) resetCarToTrack();
     },
     onToggleAudio: () => audio.toggleMute(),
     onSelectPaint: (hex) => {
@@ -404,6 +512,7 @@ async function bootstrap(): Promise<void> {
       return kidsProgress;
     },
     onCeremonyContinue: () => endCeremony(),
+    onSelectGameMode: (mode) => setGameMode(mode),
   });
 
   /** Switch golden hour / night, persist it and refresh the start screen. */
@@ -452,6 +561,11 @@ async function bootstrap(): Promise<void> {
   /** On the start / finish screen, line the chosen field up on the grid behind the menu camera. */
   function previewGrid(): void {
     if (!physics || (racePhase !== 'menu' && racePhase !== 'finished')) return;
+    if (gameMode === 'drift') {
+      physics.resetToStart();
+      syncCarRigFromPhysics();
+      return;
+    }
     setupRaceField();
     syncCarRigFromPhysics();
   }
@@ -503,6 +617,10 @@ async function bootstrap(): Promise<void> {
 
   function startRace(immediate = false): void {
     if (ceremony?.active) stopCeremony();
+    if (gameMode === 'drift') {
+      startDrift(immediate);
+      return;
+    }
     audio.init();
     debugPhotoCam = null;
     if (cameraRig.photoMode) {
@@ -527,6 +645,107 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  function driftLevel(): DriftAssistLevel {
+    return driftLevelFor(physics.handlingMode);
+  }
+
+  /** Drift assist follows the Driving Assist choice; refresh the start-screen section too. */
+  function applyDriftSetup(): void {
+    driftPhysics.setHandlingMode(physics.handlingMode);
+    driftPhysics.driftAssist = DRIFT_ASSIST_VALUE[driftLevel()];
+    driftHud.setProgress(driftProgress, driftLevel());
+    hud.setDriftStartLabel(driftProgress.kind === 'free' ? 'Start Free Drift' : 'Start Drift Challenge');
+  }
+
+  function setDriftKind(kind: DriftSessionKind): DriftSessionKind {
+    driftProgress = { ...driftProgress, kind };
+    saveDriftProgress(driftProgress);
+    applyDriftSetup();
+    return kind;
+  }
+
+  /** Switch between the street circuit and the Drift Academy (from the start / finish screen only). */
+  function setGameMode(mode: GameMode): GameMode {
+    if (mode === gameMode || (racePhase !== 'menu' && racePhase !== 'finished')) {
+      hud.setGameMode(gameMode);
+      return gameMode;
+    }
+    const handling = physics.handlingMode;
+    gameMode = mode;
+    saveGameMode(mode);
+    driftScorer = null;
+    driftHud.setVisible(false);
+    driftHud.hideResults();
+    hud.setDriftRunning(false);
+    visualFX.reset();
+    if (mode === 'drift') {
+      leaveRaceField();
+      physics = driftPhysics;
+      physics.setHandlingMode(handling);
+      ghost.root.visible = false;
+      cameraRig.velocityFollow = 0.75;
+      applyDriftSetup();
+    } else {
+      physics = streetPhysics;
+      physics.setHandlingMode(handling);
+      cameraRig.velocityFollow = 0.48;
+    }
+    racePhase = 'menu';
+    hud.setGameMode(mode);
+    hud.setHandlingLabel(physics.getHandlingLabel(), physics.handlingMode);
+    previewGrid();
+    syncCarRigFromPhysics();
+    cameraRig.reset(physics.position, physics.getForwardVector());
+    return mode;
+  }
+
+  function startDrift(immediate = false): void {
+    audio.init();
+    debugPhotoCam = null;
+    if (cameraRig.photoMode) {
+      cameraRig.photoMode = false;
+      hud.setPhotoMode(false);
+    }
+    hud.hideModal();
+    applyDriftSetup();
+    physics.resetToStart();
+    physics.step(0, IDLE_INPUT, false);
+    visualFX.reset();
+    driftScene.skidMarks.clear();
+    driftWallHits = physics.wallHits;
+    driftScorer = new DriftScorer(driftLayout.zones, driftLayout.clips, driftLevel(), driftProgress.kind);
+    driftHud.begin(driftScorer);
+    driftHud.setVisible(true);
+    hud.setDriftRunning(true);
+    ghost.root.visible = false;
+    syncCarRigFromPhysics();
+    cameraRig.reset(physics.position, physics.getForwardVector());
+    hud.setCameraLabel(cameraRig.getLabel());
+    racePhase = immediate ? 'racing' : 'countdown';
+    countdownTimer = immediate ? 0 : 2.6;
+  }
+
+  /** Clock ran out (challenge) or Esc: store the run and show the results. An unfinished challenge isn't scored. */
+  function endDriftSession(): void {
+    if (!driftScorer) return;
+    const scorer = driftScorer;
+    racePhase = 'finished';
+    hud.setDriftRunning(false);
+    driftHud.setVisible(false);
+    if (scorer.kind === 'challenge' && !scorer.finished) {
+      driftScorer = null;
+      previewGrid();
+      hud.showStartMenu();
+      return;
+    }
+    const result = recordDriftRun(driftProgress, scorer);
+    driftProgress = result.progress;
+    saveDriftProgress(driftProgress);
+    driftHud.setProgress(driftProgress, scorer.level);
+    driftHud.showResults(scorer, result);
+    if ((result.newBest && scorer.total > 0) || result.newBadges.includes('three-stars')) audio.playFanfare();
+  }
+
   function togglePhotoMode(): boolean {
     if (!physics) return false;
     debugPhotoCam = null;
@@ -538,6 +757,7 @@ async function bootstrap(): Promise<void> {
 
   function handleTeleportLandmark(lm: LandmarkMeta): void {
     if (!physics) return;
+    if (gameMode === 'drift') setGameMode('circuit');
     debugPhotoCam = null;
     hud.showLandmark(lm);
     if (cameraRig.photoMode) {
@@ -562,6 +782,9 @@ async function bootstrap(): Promise<void> {
     });
     if (debugControlInput) {
       return debugControlInput;
+    }
+    if (driftAutopilot && gameMode === 'drift' && racePhase === 'racing') {
+      return driftBot.input(dt);
     }
     if (playerAutopilot && racePhase === 'racing') {
       const ai = playerAutopilot.computeInput(dt, buildTraffic(), director?.raceTime ?? lapTracker.lapTime);
@@ -666,8 +889,9 @@ async function bootstrap(): Promise<void> {
     } else if (e.code === 'KeyH') {
       hud.toggleHudHidden();
     } else if (e.code === 'KeyR' && physics && racePhase === 'racing' && !cameraRig.photoMode) {
-      physics.resetToNearestTrack();
-      visualFX?.reset();
+      resetCarToTrack();
+    } else if (e.code === 'Escape' && physics && gameMode === 'drift' && driftScorer && (racePhase === 'racing' || racePhase === 'countdown')) {
+      endDriftSession();
     } else if (e.code === 'KeyM') {
       hud.setAudioMuted(audio.toggleMute());
     } else if (e.code === 'Enter' && physics && racePhase === 'ceremony') {
@@ -682,9 +906,31 @@ async function bootstrap(): Promise<void> {
   // Load Blender assets + track metadata
   track = await TrackSpline.load('./track_meta.json');
   physics = new PorschePhysics(track);
+  streetPhysics = physics;
   const savedMode = loadSavedHandlingMode();
   physics.setHandlingMode(savedMode);
+  driftPhysics = new PorschePhysics(driftTrack);
+  driftPhysics.setHandlingMode(savedMode);
   carRig = await sceneManager.loadWorldAndCar(track.meta);
+  driftScene = new DriftArenaScene(driftTrack, driftLayout, {
+    asphalt: sceneManager.findMaterial('Mat_Asphalt'),
+    barrier: sceneManager.findMaterial('Mat_BarrierConcrete'),
+    seawall: sceneManager.findMaterial('Mat_Seawall'),
+    ground: sceneManager.findMaterial('Mat_CobblePlaza'),
+  });
+  sceneManager.scene.add(driftScene.group);
+  driftHud = new DriftHUD(hudRoot, driftLayout, {
+    onSelectKind: (kind) => setDriftKind(kind),
+    onRetry: () => startRace(),
+    onMenu: () => {
+      racePhase = 'menu';
+      driftScorer = null;
+      previewGrid();
+      hud.showStartMenu();
+    },
+  });
+  hud.mountDriftSection(driftHud.section);
+  const driftBot = new DriftAutopilot(driftTrack, driftPhysics);
   racingLine = buildRacingLine(track);
   opponents = OPPONENT_ROSTER.map((profile) => {
     const oppPhysics = new PorschePhysics(track);
@@ -713,12 +959,24 @@ async function bootstrap(): Promise<void> {
   hud.setControllerStatus(inputController.getStatus());
   hud.setRaceField(raceFieldSize);
   hud.setKidsCup(kidsProgress);
-  nightLights = new NightLights(sceneManager.scene, track.meta.props.lamps, { maxCars: 1 + opponents.length });
+  nightLights = new NightLights(sceneManager.scene, [...track.meta.props.lamps, ...driftLayout.lamps], {
+    maxCars: 1 + opponents.length,
+  });
   nightLights.patchScene(sceneManager.scene);
   nightCars.push({ rig: carRig, active: true, braking: false });
   for (const op of opponents) nightCars.push({ rig: op.rig, active: false, braking: false });
   applyTimeOfDay(timeOfDay);
-  setupRaceField();
+  if (gameMode === 'drift') {
+    physics = driftPhysics;
+    ghost.root.visible = false;
+    cameraRig.velocityFollow = 0.75;
+    applyDriftSetup();
+    physics.resetToStart();
+  } else {
+    setupRaceField();
+  }
+  hud.setGameMode(gameMode);
+  driftHud.setProgress(driftProgress, driftLevelFor(physics.handlingMode));
   syncCarRigFromPhysics();
   cameraRig.reset(physics.position, physics.getForwardVector());
   hud.setReady();
@@ -762,6 +1020,7 @@ async function bootstrap(): Promise<void> {
 
   window.__OULU_DEBUG__ = {
     teleport: (nameOrIdx: string | number) => {
+      if (gameMode === 'drift') setGameMode('circuit');
       hud.hideModal();
       debugPhotoCam = null;
       if (cameraRig.photoMode) {
@@ -973,15 +1232,16 @@ async function bootstrap(): Promise<void> {
 
     getPhysicsTelemetry: () => {
       const speedMs = Math.hypot(physics.velocity.x, physics.velocity.z);
-      const sample = track.projectPoint(physics.position);
-      const upcomingCorner = track.getUpcomingCorner(sample.index);
+      const activeTrack = gameMode === 'drift' ? driftTrack : track;
+      const sample = activeTrack.projectPoint(physics.position);
+      const upcomingCorner = activeTrack.getUpcomingCorner(sample.index);
       return {
         speedKmh: round2(speedMs * 3.6),
         speedMs: round2(speedMs),
         gear: physics.gear,
         rpm: Math.round(physics.rpm),
         lateralOffset: round2(sample.lateralOffset),
-        trackHalfWidth: track.halfWidth,
+        trackHalfWidth: activeTrack.halfWidth,
         maxLat: round2(physics.maxLateralOffset),
         slipAngleDeg: round2(physics.slipAngleDeg),
         yawRateDeg: round2(THREE.MathUtils.radToDeg(physics.yawRate)),
@@ -998,7 +1258,7 @@ async function bootstrap(): Promise<void> {
         wallImpact: round2(physics.wallImpact),
         trackIdx: sample.index,
         s: round2(sample.s),
-        totalLength: round2(track.totalLength),
+        totalLength: round2(activeTrack.totalLength),
         lap: lapTracker.currentLap,
         lapTime: round2(lapTracker.lapTime),
         bestLap: lapTracker.bestLap !== null ? round2(lapTracker.bestLap) : null,
@@ -1050,6 +1310,33 @@ async function bootstrap(): Promise<void> {
 
     endCeremony: () => endCeremony(),
 
+    setGameMode: (mode: GameMode) => setGameMode(mode),
+
+    setDriftKind: (kind: DriftSessionKind) => setDriftKind(kind),
+
+    getDriftState: () => getDriftState(),
+
+    getDriftProgress: () => driftProgress,
+
+    setDriftProgress: (progress: Partial<DriftProgress> | null) => {
+      driftProgress = progress ? parseDriftProgress(JSON.stringify({ ...driftProgress, ...progress })) : freshDriftProgress();
+      saveDriftProgress(driftProgress);
+      if (gameMode === 'drift') applyDriftSetup();
+      return driftProgress;
+    },
+
+    endDriftSession: () => endDriftSession(),
+
+    setDriftTimeLeft: (seconds: number) => {
+      if (!driftScorer || driftScorer.kind !== 'challenge' || driftScorer.finished) return null;
+      driftScorer.timeLeft = Math.max(0, seconds);
+      return driftScorer.timeLeft;
+    },
+    setDriftAutopilot: (enabled: boolean) => {
+      driftAutopilot = enabled;
+      return driftAutopilot;
+    },
+
     fastForward: (seconds: number) => {
       // Deterministic headless simulation at 60 Hz (no rendering), for QA of full races.
       const steps = Math.max(0, Math.round(seconds * 60));
@@ -1059,6 +1346,33 @@ async function bootstrap(): Promise<void> {
       return getRaceState();
     },
   };
+
+  function getDriftState(): OuluDriftState {
+    const sc = driftScorer;
+    const sample = physics.trackSample;
+    return {
+      gameMode,
+      racePhase,
+      level: driftLevel(),
+      assist: physics.driftAssist,
+      kind: sc?.kind ?? driftProgress.kind,
+      score: Math.round(sc?.total ?? 0),
+      liveScore: sc?.liveScore ?? 0,
+      chain: sc?.chainPoints ?? 0,
+      multiplier: sc?.multiplier ?? 1,
+      drifting: sc?.drifting ?? false,
+      angleDeg: round2(Math.abs(physics.slipAngleDeg)),
+      timeLeft: sc && Number.isFinite(sc.timeLeft) ? round2(sc.timeLeft) : null,
+      stars: sc?.stars ?? 0,
+      zone: sc?.activeZone?.name ?? null,
+      stats: sc ? { ...sc.stats, zoneGrades: [...sc.stats.zoneGrades] } : null,
+      speedKmh: round2(Math.hypot(physics.velocity.x, physics.velocity.z) * 3.6),
+      s: round2(sample.s),
+      lateral: round2(sample.lateralOffset),
+      wallHits: physics.wallHits,
+      pos: [round2(physics.position.x), round2(physics.position.y), round2(physics.position.z)],
+    };
+  }
 
   function getRaceState(): OuluRaceState {
     const standings = director?.getStandings() ?? [];
@@ -1227,6 +1541,140 @@ async function bootstrap(): Promise<void> {
     sceneManager.render();
   }
 
+  /** One frame of the Drift Academy: car, scoring, skid marks, camera, lights, HUD. */
+  function tickDrift(dt: number, now: number, render: boolean): void {
+    const inPhotoMode = cameraRig.photoMode;
+    let countdownLabel = '';
+    if (!inPhotoMode && racePhase === 'countdown') {
+      countdownTimer -= dt;
+      if (countdownTimer > 1.8) countdownLabel = '3';
+      else if (countdownTimer > 0.9) countdownLabel = '2';
+      else if (countdownTimer > 0.0) countdownLabel = '1';
+      else {
+        racePhase = 'racing';
+        countdownLabel = 'DRIFT!';
+      }
+    } else if (!inPhotoMode && racePhase === 'racing' && driftScorer && driftScorer.kind === 'challenge' && driftScorer.timeLeft > 89.2) {
+      countdownLabel = 'DRIFT!';
+    }
+
+    const input = gatherDrivingInput(dt);
+    const controlsEnabled = racePhase === 'racing' && !inPhotoMode;
+    if (!inPhotoMode) physics.step(dt, input, controlsEnabled);
+    const speedMs = Math.hypot(physics.velocity.x, physics.velocity.z);
+    lastSpeedKmh = speedMs * 3.6;
+    syncCarRigFromPhysics();
+    physics.getForwardVector(forwardVec);
+    physics.getRightVector(rightVec);
+
+    if (driftScorer && controlsEnabled) {
+      const wallHit = physics.wallHits > driftWallHits;
+      driftWallHits = physics.wallHits;
+      const events = driftScorer.update({
+        dt,
+        speedMs,
+        slipAngleDeg: physics.slipAngleDeg,
+        s: physics.trackSample.s,
+        rearX: physics.position.x - forwardVec.x * 1.25,
+        rearZ: physics.position.z - forwardVec.z * 1.25,
+        wallHit,
+      });
+      for (const e of events) {
+        if (e.type === 'clip') driftScene.flashClip(e.clip.id);
+      }
+      if (render) driftHud.handleEvents(events);
+      if (driftScorer.finished) endDriftSession();
+    }
+
+    if (!render) return;
+
+    visualFX.update(dt, physics.position, physics.yaw, physics.velocity, speedMs, physics.tireSlip, physics.braking, controlsEnabled);
+    driftScene.update(dt);
+    driftScene.skidMarks.update(dt, physics.position, forwardVec, rightVec, controlsEnabled ? physics.tireSlip : 0, physics.position.y + 0.05);
+
+    if (inPhotoMode) {
+      if (debugPhotoCam) {
+        sceneManager.camera.position.copy(debugPhotoCam.pos);
+        sceneManager.camera.lookAt(debugPhotoCam.lookAt);
+      } else {
+        cameraRig.updatePhotoMode(dt, sceneManager.camera, {
+          fwd: (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0),
+          right: (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0),
+          up: (keys.has('KeyE') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0),
+          fast: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+        });
+      }
+    } else if (racePhase === 'menu' || (racePhase === 'finished' && driftHud.resultsVisible)) {
+      // Slow orbit around the parked car, a little wider than on the street so the pad and gates show.
+      const t = now * 0.00022;
+      const orbitR = 9.5;
+      sceneManager.camera.position.set(
+        physics.position.x + Math.sin(t) * orbitR,
+        physics.position.y + 3.1,
+        physics.position.z + Math.cos(t) * orbitR
+      );
+      sceneManager.camera.lookAt(physics.position.x, physics.position.y + 0.9, physics.position.z);
+    } else {
+      cameraRig.update(dt, sceneManager.camera, physics.position, forwardVec, rightVec, speedMs, physics.steerInput, {
+        velocity: physics.velocity,
+        yawRate: physics.yawRate,
+        longG: physics.longG,
+        wallImpact: physics.wallImpact,
+      });
+    }
+
+    const shadowFocus = inPhotoMode ? (debugPhotoCam ? debugPhotoCam.lookAt : sceneManager.camera.position) : physics.position;
+    sceneManager.updateEnvironment(now * 0.001, shadowFocus, physics.braking);
+    if (nightLights?.isEnabled()) {
+      nightCars[0].braking = physics.braking;
+      for (let i = 1; i < nightCars.length; i++) nightCars[i].active = false;
+      nightLights.update(dt, sceneManager.camera, window.innerHeight * sceneManager.renderer.getPixelRatio(), nightCars);
+    }
+    audio.update(
+      physics.rpm,
+      controlsEnabled || racePhase === 'countdown' ? input.throttle : 0,
+      physics.gear,
+      physics.tireSlip,
+      lastSpeedKmh,
+      physics.braking
+    );
+    sceneManager.render();
+
+    hud.update({
+      dt,
+      fps: fpsAvg,
+      drawCalls: sceneManager.lastDrawCalls,
+      speedKmh: lastSpeedKmh,
+      rpm: physics.rpm,
+      gear: physics.gear,
+      lap: 1,
+      totalLaps: 1,
+      lapTime: 0,
+      bestLap: null,
+      lastLap: null,
+      ghostDeltaSec: null,
+      carX: physics.position.x,
+      carZ: physics.position.z,
+      carYaw: physics.yaw,
+      aheadCurvature: 0,
+      countdownLabel,
+      controller: inputController.getStatus(),
+      standings: null,
+      opponentDots: [],
+    });
+    if (driftScorer) {
+      driftHud.update(
+        driftScorer,
+        dt,
+        driftProgress.best[driftScorer.level],
+        physics.position.x,
+        physics.position.z,
+        physics.yaw,
+        physics.slipAngleDeg
+      );
+    }
+  }
+
   function frame(now: number): void {
     requestAnimationFrame(frame);
 
@@ -1245,6 +1693,10 @@ async function bootstrap(): Promise<void> {
     if (ceremonyDelay >= 0 && racePhase === 'finished') {
       ceremonyDelay -= dt;
       if (ceremonyDelay < 0 && startCeremony()) return;
+    }
+    if (gameMode === 'drift') {
+      tickDrift(dt, now, render);
+      return;
     }
     const inPhotoMode = cameraRig.photoMode;
 

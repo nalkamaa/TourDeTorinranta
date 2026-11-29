@@ -3083,6 +3083,24 @@ export class GoldenHourScene {
     }
   }
 
+  /** First loaded world material with this name (e.g. 'Mat_Asphalt'), so add-on scenery can match the city. */
+  findMaterial(name: string): THREE.MeshStandardMaterial | null {
+    let found: THREE.MeshStandardMaterial | null = null;
+    this.scene.traverse((obj) => {
+      if (found) return;
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (m.name === name && (m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+          found = m as THREE.MeshStandardMaterial;
+          return;
+        }
+      }
+    });
+    return found;
+  }
+
   setPaintColor(hex: string): void {
     if (this.carRig?.paintMat) {
       this.carRig.paintMat.color.set(hex);

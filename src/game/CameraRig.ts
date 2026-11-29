@@ -40,6 +40,9 @@ export class CameraRig {
   private photoYaw = 0;
   private photoPitch = -0.18;
 
+  /** How much the chase camera follows the direction of travel instead of the nose (higher shows drifts side-on). */
+  velocityFollow = 0.48;
+
   setMode(mode: CameraMode): CameraMode {
     this.mode = mode;
     return this.mode;
@@ -159,7 +162,7 @@ export class CameraRig {
       const fwdDotVel = ctx.velocity.x * forward.x + ctx.velocity.z * forward.z;
       if (fwdDotVel > 3.5) {
         this.tmpVelDir.set(ctx.velocity.x, 0, ctx.velocity.z).normalize();
-        const velBlend = THREE.MathUtils.smoothstep(speedMs, 5, 24) * 0.48;
+        const velBlend = THREE.MathUtils.smoothstep(speedMs, 5, 24) * this.velocityFollow;
         this.tmpTargetFollow.lerp(this.tmpVelDir, velBlend).normalize();
       }
     }
