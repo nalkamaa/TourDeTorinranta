@@ -126,6 +126,7 @@ function makeCallbacks(): WheelActionCallbacks & Record<string, ReturnType<typeo
     onToggleHandling: vi.fn(),
     onCycleGhost: vi.fn(),
     onResetCar: vi.fn(),
+    onExitToMenu: vi.fn(),
   };
 }
 
@@ -243,6 +244,39 @@ describe('InputController: native XInput mapping', () => {
 
     press(XINPUT_BACK);
     expect(cb.onResetCar).toHaveBeenCalledTimes(1);
+  });
+
+  it('Back leaves to the menu outside a race, and only after a hold while racing', () => {
+    const { ic, es, cb } = wheelWithBridge();
+    const press = (buttons: number, ctx: InputPollContext) => {
+      es.emit(xinput({ buttons }));
+      ic.poll(NO_KEYS, ctx);
+    };
+    press(XINPUT_BACK, RACING);
+    expect(cb.onResetCar).toHaveBeenCalledTimes(1);
+    expect(cb.onExitToMenu).not.toHaveBeenCalled();
+    press(0, RACING);
+
+    press(XINPUT_BACK, { racePhase: 'finished', inPhotoMode: false });
+    press(0, MENU);
+    press(XINPUT_BACK, { racePhase: 'ceremony', inPhotoMode: false });
+    press(0, MENU);
+    expect(cb.onExitToMenu).toHaveBeenCalledTimes(2);
+
+    // Already on the menu: nothing to leave.
+    press(XINPUT_BACK, MENU);
+    expect(cb.onExitToMenu).toHaveBeenCalledTimes(2);
+    press(0, MENU);
+
+    // Hold Back while racing for over a second.
+    const now = vi.spyOn(performance, 'now');
+    now.mockReturnValue(1000);
+    press(XINPUT_BACK, RACING);
+    now.mockReturnValue(2200);
+    press(XINPUT_BACK, RACING);
+    press(XINPUT_BACK, RACING);
+    expect(cb.onExitToMenu).toHaveBeenCalledTimes(3);
+    now.mockRestore();
   });
 
   it('Start / A launches the race only from the menu, and A does not drift until released', () => {

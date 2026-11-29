@@ -43,6 +43,8 @@ export interface WheelActionCallbacks {
   onToggleHandling: () => void;
   onCycleGhost: () => void;
   onResetCar: () => void;
+  /** Back button: leave to the start menu (tap outside a race, hold while racing). */
+  onExitToMenu: () => void;
 }
 
 export interface InputPollContext {
@@ -147,6 +149,8 @@ export class InputController {
   private prevModeBtn = false;
   private prevGhostBtn = false;
   private prevResetBtn = false;
+  private backHeldSince = 0;
+  private backHoldHandled = true;
   private suppressHandbrakeUntilARelease = false;
 
   private readonly onGamepadConnected = () => {
@@ -398,8 +402,20 @@ export class InputController {
     this.prevGhostBtn = btns.lb;
 
     // Back: Reset Car to Track
-    if (btns.back && !this.prevResetBtn && ctx.racePhase === 'racing' && !ctx.inPhotoMode) {
-      this.callbacks.onResetCar();
+    if (btns.back && !this.prevResetBtn) {
+      this.backHeldSince = performance.now();
+      this.backHoldHandled = false;
+      if (ctx.racePhase === 'racing' && !ctx.inPhotoMode) {
+        this.callbacks.onResetCar();
+      } else if (ctx.racePhase !== 'menu' || ctx.inPhotoMode) {
+        this.backHoldHandled = true;
+        this.callbacks.onExitToMenu();
+      }
+    }
+    // Holding Back for a second during a race leaves to the menu.
+    if (btns.back && !this.backHoldHandled && performance.now() - this.backHeldSince > 1000) {
+      this.backHoldHandled = true;
+      this.callbacks.onExitToMenu();
     }
     this.prevResetBtn = btns.back;
 
