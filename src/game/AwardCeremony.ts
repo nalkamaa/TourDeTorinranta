@@ -11,6 +11,12 @@ export const PODIUM_STEPS = [
 const STEP_WIDTH = 3.1;
 const STEP_DEPTH = 5.4;
 
+/**
+ * Where the champion drives to: on the carpet in front of the podium (ceremony-local +z, toward the
+ * finish line), in metres from the podium centre.
+ */
+export const PODIUM_SPOT_Z = STEP_DEPTH / 2 + 4.8;
+
 const CONFETTI_COUNT = 420;
 const CONFETTI_COLORS = ['#f2c118', '#ffffff', '#c40c26', '#19a7d8', '#3e8a3a', '#e8561a', '#ff7bd5'];
 const FIREWORK_COLORS = ['#ffd24a', '#ff5a4f', '#7fd8ff', '#9dff7a', '#ff8cf0', '#ffffff'];

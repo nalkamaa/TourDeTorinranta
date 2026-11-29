@@ -23,7 +23,8 @@ import {
   recordDriftRun,
   serializeDriftProgress,
 } from './game/DriftScoring';
-import { AwardCeremony } from './game/AwardCeremony';
+import { AwardCeremony, PODIUM_SPOT_Z } from './game/AwardCeremony';
+import { PODIUM_TRACK_DISTANCE_M, PodiumGuide, nextStuckTime, podiumDriveDone } from './game/PodiumGuide';
 import {
   KIDS_CUP_STORAGE_KEY,
   KIDS_PRACTICE,
@@ -376,7 +377,7 @@ async function bootstrap(): Promise<void> {
   let ghost: GhostCar;
   let visualFX: VisualFX;
 
-  let racePhase: 'menu' | 'countdown' | 'racing' | 'finished' | 'ceremony' = 'menu';
+  let racePhase: 'menu' | 'countdown' | 'racing' | 'podium' | 'finished' | 'ceremony' = 'menu';
   let countdownTimer = 0;
 
   // Deterministic PhotoCam lock & injected driving controls set via window.__OULU_DEBUG__
@@ -400,8 +401,14 @@ async function bootstrap(): Promise<void> {
   /** Kids Cup level of the race on track (null in free races / practice). */
   let raceKidsLevel: KidsLevel | null = null;
   let lastKidsFinish: KidsFinishInfo | null = null;
-  let ceremonyDelay = -1;
   let ceremony: AwardCeremony | null = null;
+  /** Kids Cup champion's drive to the marked spot in front of the podium (phase 'podium'). */
+  let podiumGuide: PodiumGuide | null = null;
+  const podiumSpot = new THREE.Vector3();
+  /** Ground direction from the marker back towards the finish line (ceremony local +z). */
+  const podiumDir = new THREE.Vector3();
+  let podiumElapsed = 0;
+  let podiumStuck = 0;
   const ceremonyFocus = new THREE.Vector3();
 
   // Drift Academy: a second car physics on the harbour drift pad. `physics` points at whichever car the
@@ -612,7 +619,7 @@ async function bootstrap(): Promise<void> {
     director = null;
     raceKidsLevel = null;
     lastKidsFinish = null;
-    ceremonyDelay = -1;
+    endPodiumDrive();
     physics.easyTopSpeedMs = EASY_TOP_SPEED_MS;
     hud.setRaceTitle('Oulu Street GP');
     activeOpponents = [];
@@ -659,7 +666,7 @@ async function bootstrap(): Promise<void> {
     }
     raceKidsLevel = selectedKidsLevel();
     lastKidsFinish = null;
-    ceremonyDelay = -1;
+    endPodiumDrive();
     const topSpeed = raceKidsLevel?.topSpeedMs ?? EASY_TOP_SPEED_MS;
     physics.easyTopSpeedMs = topSpeed;
     hud.setRaceTitle(raceKidsLevel ? `Kids Cup • Level ${raceKidsLevel.level}` : 'Oulu Street GP');
@@ -696,6 +703,7 @@ async function bootstrap(): Promise<void> {
 
   function startRace(immediate = false): void {
     if (ceremony?.active) stopCeremony();
+    endPodiumDrive();
     if (gameMode === 'drift') {
       startDrift(immediate);
       return;
@@ -975,6 +983,8 @@ async function bootstrap(): Promise<void> {
       endDriftSession();
     } else if (e.code === 'KeyM') {
       hud.setAudioMuted(audio.toggleMute());
+    } else if (e.code === 'Enter' && physics && racePhase === 'podium') {
+      startCeremony();
     } else if (e.code === 'Enter' && physics && racePhase === 'ceremony') {
       endCeremony();
     } else if (e.code === 'Enter' && physics && (racePhase === 'menu' || racePhase === 'finished')) {
@@ -1549,7 +1559,7 @@ async function bootstrap(): Promise<void> {
     const sById: Record<string, number> = { player: physics.trackSample.s };
     for (const op of activeOpponents) sById[op.id] = op.physics.trackSample.s;
     const justFinished = director.update(dt, sById, aiDriving);
-    if (racePhase === 'finished' && justFinished.length > 0 && ceremonyDelay < 0) {
+    if (racePhase === 'finished' && justFinished.length > 0) {
       hud.showRaceFinishModal(director.getStandings(), lapTracker.bestLap, lapTracker.totalLaps, lastKidsFinish);
     }
 
@@ -1601,10 +1611,57 @@ async function bootstrap(): Promise<void> {
     audio.updateOpponents(opponentSoundSources, soundListener);
   }
 
+  /** Podium centre and facing on the start straight a little past the line (front faces back down the road). */
+  function podiumLayout(): { center: THREE.Vector3; yaw: number } {
+    let idx = 0;
+    while (idx < track.count - 1 && track.distances[idx] < PODIUM_TRACK_DISTANCE_M) idx++;
+    const center = track.points[idx].clone();
+    center.y = track.projectPoint(center, idx).elevation;
+    const tang = track.tangents[idx];
+    return { center, yaw: Math.atan2(-tang.x, -tang.z) };
+  }
+
+  /** Kids Cup champion keeps the wheel and drives to the marked spot in front of the podium. */
+  function startPodiumDrive(): void {
+    racePhase = 'podium';
+    podiumElapsed = 0;
+    podiumStuck = 0;
+    for (const op of opponents) op.rig.root.visible = false;
+    const { center, yaw } = podiumLayout();
+    podiumDir.set(Math.sin(yaw), 0, Math.cos(yaw));
+    podiumSpot.set(center.x + podiumDir.x * PODIUM_SPOT_Z, 0, center.z + podiumDir.z * PODIUM_SPOT_Z);
+    podiumSpot.y = track.projectPoint(podiumSpot).elevation;
+    podiumGuide ??= new PodiumGuide(sceneManager.scene);
+    podiumGuide.place(podiumSpot, yaw);
+    hud.setPodiumGuide('');
+  }
+
+  function endPodiumDrive(): void {
+    podiumGuide?.hide();
+    hud.setPodiumGuide(null);
+  }
+
+  /** One frame of the drive to the podium. Returns true once the ceremony has started. */
+  function updatePodiumDrive(dt: number): boolean {
+    podiumElapsed += dt;
+    const dx = physics.position.x - podiumSpot.x;
+    const dz = physics.position.z - podiumSpot.z;
+    const distance = Math.hypot(dx, dz);
+    // Past the marker = the car has rolled beyond it towards the podium (podium direction = -local z).
+    const passedSpot = dx * -podiumDir.x + dz * -podiumDir.z > 0.5;
+    const speed = Math.hypot(physics.velocity.x, physics.velocity.z);
+    podiumStuck = nextStuckTime(podiumStuck, speed, dt);
+    podiumGuide?.update(dt);
+    if (podiumDriveDone(distance, speed, passedSpot, podiumStuck, podiumElapsed)) return startCeremony();
+    const hint = podiumStuck > 2 ? 'Stuck? Press Enter to skip the drive' : 'Brake for the gold marker';
+    hud.setPodiumGuide(`${hint} • ${Math.round(distance)} m`);
+    return false;
+  }
+
   /** Kids Cup champion: podium with the winner and the next two finishers, trophy, confetti, fireworks. */
   function startCeremony(): boolean {
     if (!director) return false;
-    ceremonyDelay = -1;
+    endPodiumDrive();
     if (cameraRig.photoMode) {
       cameraRig.photoMode = false;
       hud.setPhotoMode(false);
@@ -1619,13 +1676,8 @@ async function bootstrap(): Promise<void> {
     ghost.root.visible = false;
     visualFX.reset();
 
-    // Podium sits on the start straight a little past the line, its front facing back down the road.
-    let idx = 0;
-    while (idx < track.count - 1 && track.distances[idx] < 32) idx++;
-    const center = track.points[idx].clone();
-    center.y = track.projectPoint(center, idx).elevation;
-    const tang = track.tangents[idx];
-    ceremony.start(center, Math.atan2(-tang.x, -tang.z), top.map((r) => rigFor(r.id)), sceneTod === 'night');
+    const { center, yaw } = podiumLayout();
+    ceremony.start(center, yaw, top.map((r) => rigFor(r.id)), sceneTod === 'night');
     for (const r of top) {
       const rig = rigFor(r.id);
       if (rig) setTaillights(rig, false, sceneTod === 'night');
@@ -1831,10 +1883,7 @@ async function bootstrap(): Promise<void> {
       tickCeremony(dt, now, render);
       return;
     }
-    if (ceremonyDelay >= 0 && racePhase === 'finished') {
-      ceremonyDelay -= dt;
-      if (ceremonyDelay < 0 && startCeremony()) return;
-    }
+    if (racePhase === 'podium' && updatePodiumDrive(dt)) return;
     if (gameMode === 'drift') {
       tickDrift(dt, now, render);
       return;
@@ -1858,6 +1907,8 @@ async function bootstrap(): Promise<void> {
     const input = gatherDrivingInput(dt);
 
     const controlsEnabled = racePhase === 'racing' && !inPhotoMode;
+    // The wheel stays live during the champion's drive to the podium, but lap timing does not run.
+    const drivable = (racePhase === 'racing' || racePhase === 'podium') && !inPhotoMode;
     const telemetry = inPhotoMode
       ? {
           speedKmh: Math.hypot(physics.velocity.x, physics.velocity.z) * 3.6,
@@ -1879,7 +1930,7 @@ async function bootstrap(): Promise<void> {
           wallImpact: 0,
           handlingMode: physics.handlingMode,
         }
-      : physics.step(dt, input, controlsEnabled);
+      : physics.step(dt, input, drivable);
 
     lastSpeedKmh = telemetry.speedKmh;
     syncCarRigFromPhysics();
@@ -1926,10 +1977,10 @@ async function bootstrap(): Promise<void> {
           saveKidsProgress(kidsProgress);
           hud.setKidsCup(kidsProgress);
           lastKidsFinish = { level: raceKidsLevel.level, outcome };
-          // Winning the final level: a short victory lap of cheering, then the award ceremony.
-          if (outcome.becameChampion) ceremonyDelay = 2.2;
+          // Winning the final level: drive to the podium first; arriving there starts the ceremony.
+          if (outcome.becameChampion) startPodiumDrive();
         }
-        if (ceremonyDelay < 0) {
+        if (racePhase === 'finished') {
           hud.showRaceFinishModal(standings, lapTracker.bestLap, lapTracker.totalLaps, lastKidsFinish);
         }
       } else {
@@ -1997,7 +2048,7 @@ async function bootstrap(): Promise<void> {
     }
     audio.update(
       telemetry.rpm,
-      controlsEnabled || racePhase === 'countdown' ? input.throttle : 0,
+      drivable || racePhase === 'countdown' ? input.throttle : 0,
       telemetry.gear,
       telemetry.tireSlip,
       telemetry.speedKmh,
