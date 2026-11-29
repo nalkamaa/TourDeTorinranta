@@ -26,6 +26,9 @@ export interface PaintOption {
   hex: string;
 }
 
+/** Scene environment (sky reflection) strength at night; kept low so roads and cars do not mirror the dark sky. */
+const NIGHT_ENV_INTENSITY = 0.6;
+
 export const PORSCHE_PAINTS: PaintOption[] = [
   { name: 'Guards Red', hex: '#c40c26' },
   { name: 'GT Silver', hex: '#a6acb5' },
@@ -540,7 +543,7 @@ export class GoldenHourScene {
     }
     this.envRT = nextRT;
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = this.nightMode ? 1.3 : 0.85;
+    this.scene.environmentIntensity = this.nightMode ? NIGHT_ENV_INTENSITY : 0.85;
     pmrem.dispose();
   }
 
@@ -826,7 +829,7 @@ export class GoldenHourScene {
               vec3 Hq = normalize(Lq + normalize(cameraPosition - vWorldPos));
               vec3 Nq = normalize(vec3(-grad.x, 1.0, -grad.y));
               float nh = max(dot(Nq, Hq), 0.0);
-              quayLampGlint *= pow(nh, 260.0) * 2.2 + pow(nh, 46.0) * 0.16;
+              quayLampGlint *= pow(nh, 260.0) * 1.3 + pow(nh, 46.0) * 0.08;
             }
             waterBody = mix(deepWater, shallowWater, clamp(shoreNear * 0.42, 0.0, 1.0));
           }
@@ -846,7 +849,7 @@ export class GoldenHourScene {
           float glitterTight = pow(NdotH, 480.0) * 2.4;
           float glitterMid   = pow(NdotH, 76.0) * 0.50;
           float glitterBroad = pow(NdotH, 18.0) * 0.11;
-          vec3 sunTint = night ? vec3(0.34, 0.38, 0.46) : mix(vec3(1.20, 0.54, 0.12), vec3(1.12, 0.82, 0.42), dayFrac);
+          vec3 sunTint = night ? vec3(0.20, 0.23, 0.28) : mix(vec3(1.20, 0.54, 0.12), vec3(1.12, 0.82, 0.42), dayFrac);
           col += sunTint * (glitterTight + glitterMid + glitterBroad) * smoothstep(0.0, 0.25, L.y + 0.12);
           col += vec3(1.25, 0.62, 0.22) * quayLampGlint;
 
@@ -1017,9 +1020,9 @@ export class GoldenHourScene {
     if (this.sunGlareSprite) this.sunGlareSprite.visible = !night;
     if (this.playerHeadLight) this.playerHeadLight.visible = !night;
     for (const mat of this.headlightMats) mat.emissiveIntensity = night ? 7.0 : 2.6;
-    this.bloomPass.strength = night ? 0.46 : 0.22;
+    this.bloomPass.strength = night ? 0.38 : 0.22;
     this.bloomPass.radius = night ? 0.52 : 0.38;
-    this.bloomPass.threshold = night ? 0.92 : 1.05;
+    this.bloomPass.threshold = night ? 0.98 : 1.05;
     this.renderer.toneMappingExposure = night ? 1.12 : 1.04;
     if (!night) return;
 
@@ -1028,7 +1031,7 @@ export class GoldenHourScene {
     this.hemiLight.color.setRGB(0.18, 0.22, 0.36);
     this.hemiLight.groundColor.setRGB(0.030, 0.024, 0.020);
     this.hemiLight.intensity = 0.42;
-    this.scene.environmentIntensity = 1.3;
+    this.scene.environmentIntensity = NIGHT_ENV_INTENSITY;
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.setRGB(0.046, 0.036, 0.036);
     }

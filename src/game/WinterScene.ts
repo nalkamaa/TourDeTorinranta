@@ -187,7 +187,9 @@ export function patchMaterialForSnow(mat: THREE.Material, uniforms: SnowUniforms
         `#include <roughnessmap_fragment>
         if (uSnow > 0.001) {
           #if SNOW_KIND == 1 || SNOW_KIND == 4
-            roughnessFactor = mix(roughnessFactor, max(0.2, roughnessFactor * 0.4), uSnow);
+            // Wet sheen under the snow; kept matte at night so lamps and headlights do not mirror on the road.
+            float wetGloss = uSnowNight > 0.5 ? 0.75 : 0.4;
+            roughnessFactor = mix(roughnessFactor, max(0.2, roughnessFactor * wetGloss), uSnow);
           #endif
           roughnessFactor = mix(roughnessFactor, 0.8, snowCov);
         }`
