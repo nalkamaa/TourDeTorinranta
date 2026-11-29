@@ -119,6 +119,12 @@ export class PorschePhysics {
     return THREE.MathUtils.clamp((1 - this.surfaceGrip) / (1 - WINTER_GRIP), 0, 1);
   }
 
+  /**
+   * Drift Academy handling: null = normal racing physics; otherwise the drift-assist strength,
+   * 0 (Pro: raw, catch it yourself) .. 1 (Kids: auto counter-steer and a firm spin limiter).
+   */
+  driftAssist: number | null = null;
+
   // Exact physics simulation state for fixed-step interpolation
   private readonly simPosition = new THREE.Vector3();
   private readonly prevPosition = new THREE.Vector3();
@@ -133,6 +139,8 @@ export class PorschePhysics {
   private prevLongAccel = 0;
   private prevGear = 1;
   private shiftBlipTimer = 0;
+  private rearWheelspin = 0; // Drift Academy: 0..1 rear tyres spinning under power
+  private prevBeta: number | null = null; // Drift Academy: body slip angle of the previous step
 
   private trackHintIdx = 0;
   private lastSample: TrackSample;
@@ -201,6 +209,8 @@ export class PorschePhysics {
     this.gear = 1;
     this.prevGear = 1;
     this.shiftBlipTimer = 0;
+    this.rearWheelspin = 0;
+    this.prevBeta = null;
     this.tireSlip = 0;
     this.braking = false;
     this.lateralG = 0;
@@ -437,6 +447,10 @@ export class PorschePhysics {
   }
 
   private integrate(dt: number, input: CarInput): void {
+    if (this.driftAssist !== null) {
+      this.integrateDrift(dt, input);
+      return;
+    }
     const isEasy = this.handlingMode === 'easy';
     const isSport = this.handlingMode === 'sport';
 
@@ -461,65 +475,7 @@ export class PorschePhysics {
     this.slipAngleDeg = THREE.MathUtils.radToDeg(beta);
 
     // 2. Smooth pedals + progressive keyboard steering OR dedicated AAA 270-deg racing wheel steering
-    const isWheel = input.inputSource === 'wheel';
-    const isAnalog = isWheel || Boolean(input.isAnalog);
-    const rawThrottle = THREE.MathUtils.clamp(input.throttle, 0, 1);
-    const rawBrake = THREE.MathUtils.clamp(input.brake, 0, 1);
-    const rawSteer = THREE.MathUtils.clamp(input.steer, -1, 1);
-
-    // Higher pedal bandwidth for physical analog pedals (crisp trail-braking & launch modulation)
-    const throttleRate = isWheel ? 38 : 20;
-    const brakeRate = isWheel ? 42 : 24;
-    this.smoothThrottle = THREE.MathUtils.lerp(this.smoothThrottle, rawThrottle, 1 - Math.exp(-throttleRate * dt));
-    this.smoothBrake = THREE.MathUtils.lerp(this.smoothBrake, rawBrake, 1 - Math.exp(-brakeRate * dt));
-
-    if (isWheel) {
-      // Thrustmaster Ferrari 458 Italia (270 deg +/-135 deg):
-      // In 'easy' mode: calm progressive curve sign(x) * (0.38 * |x| + 0.62 * |x|^1.95), filter rate 20
-      // In 'sport'/'track' mode: refined progressive curve sign(x) * (0.58 * |x| + 0.42 * |x|^1.75), filter rate 30
-      const absSteer = Math.abs(rawSteer);
-      let shaped: number;
-      let filterRate: number;
-      if (isEasy) {
-        shaped = Math.sign(rawSteer) * (0.38 * absSteer + 0.62 * Math.pow(absSteer, 1.95));
-        filterRate = 20;
-      } else {
-        shaped = Math.sign(rawSteer) * (0.58 * absSteer + 0.42 * Math.pow(absSteer, 1.75));
-        filterRate = 30;
-      }
-      this.steerInput = THREE.MathUtils.lerp(this.steerInput, shaped, 1 - Math.exp(-filterRate * dt));
-    } else if (isAnalog) {
-      // Direct high-bandwidth analog stick curve
-      const shaped = Math.sign(rawSteer) * (0.55 * Math.abs(rawSteer) + 0.45 * Math.pow(Math.abs(rawSteer), 2.1));
-      this.steerInput = THREE.MathUtils.lerp(this.steerInput, shaped, 1 - Math.exp(-24 * dt));
-    } else {
-      // Progressive keyboard ramp-in, razor-fast recenter & chicane reversal
-      const highSpeedFrac = THREE.MathUtils.smoothstep(speed, 16, 56);
-      const rampInRate = isEasy
-        ? THREE.MathUtils.lerp(4.4, 2.2, highSpeedFrac)
-        : THREE.MathUtils.lerp(5.4, 2.75, highSpeedFrac);
-      const centerReturnRate = isEasy ? 14.0 : 12.0;
-      const reverseRate = isEasy ? 15.0 : 14.0;
-
-      if (Math.abs(rawSteer) < 0.02) {
-        const stepBack = centerReturnRate * dt;
-        if (Math.abs(this.steerInput) <= stepBack) this.steerInput = 0;
-        else this.steerInput -= Math.sign(this.steerInput) * stepBack;
-      } else {
-        const reversing = this.steerInput * rawSteer < -0.01;
-        const rate = reversing ? reverseRate : rampInRate;
-        const delta = rawSteer - this.steerInput;
-        const maxStep = rate * dt;
-        if (Math.abs(delta) <= maxStep) this.steerInput = rawSteer;
-        else this.steerInput += Math.sign(delta) * maxStep;
-      }
-    }
-
-    // Non-linear digital response curve so short taps (0.10-0.25s) give surgical precision while holds reach 100%
-    const curvedSteer = isAnalog
-      ? this.steerInput
-      : Math.sign(this.steerInput) *
-        (0.30 * Math.abs(this.steerInput) + 0.70 * Math.pow(Math.abs(this.steerInput), 1.75));
+    const { isWheel, rawSteer, curvedSteer } = this.updateDriverInputs(dt, input, speed, isEasy);
 
     // 3. Physics-based speed-sensitive steering envelope (caps lateral-G cleanly at high speed!)
     const { maxSteerAngle, targetPeakLatAccel } = this.computeSteerEnvelope(speed, isWheel);
@@ -832,6 +788,301 @@ export class PorschePhysics {
     this.simPosition.x += this.velocity.x * dt;
     this.simPosition.z += this.velocity.z * dt;
 
+    this.resolveTrackAndBarriers(dt, isEasy);
+
+
+    this.updateAttitudeAndDrivetrain(dt, aLong, aLat, fwdX, fwdZ, tireSlipLoad);
+  }
+
+  /**
+   * Drift Academy handling (driftAssist set): lower, progressive grip with power oversteer, a handbrake that
+   * unloads the rear, and an assist that points the front wheels along the slide (automatic counter-steer)
+   * so drifts can be held with a keyboard or a wheel without force feedback. A slip-angle limiter catches
+   * spins; it is generous at Pro (assist 0) and firm at Kids (assist 1).
+   */
+  private integrateDrift(dt: number, input: CarInput): void {
+    const assist = THREE.MathUtils.clamp(this.driftAssist ?? 0, 0, 1);
+    const lerp = THREE.MathUtils.lerp;
+    const forgivingWalls = assist >= 0.5;
+
+    if (this.wallHitCooldown > 0) this.wallHitCooldown = Math.max(0, this.wallHitCooldown - dt);
+    if (this.shiftBlipTimer > 0) this.shiftBlipTimer = Math.max(0, this.shiftBlipTimer - dt);
+    this.wallImpact = Math.max(0, this.wallImpact - dt * 3.2);
+    this.wallContact = false;
+    this.escActive = false;
+
+    const fwdX = -Math.sin(this.simYaw);
+    const fwdZ = -Math.cos(this.simYaw);
+    const rightX = Math.cos(this.simYaw);
+    const rightZ = -Math.sin(this.simYaw);
+    const vLong = this.velocity.x * fwdX + this.velocity.z * fwdZ;
+    const vLat = this.velocity.x * rightX + this.velocity.z * rightZ;
+    const speed = Math.hypot(vLong, vLat);
+
+    // Full-range body slip angle (drifts run well past the racing modes' small-angle estimate).
+    const beta = speed > 2.5 ? Math.atan2(vLat, Math.max(Math.abs(vLong), 0.5)) : 0;
+    this.slipAngleDeg = THREE.MathUtils.radToDeg(beta);
+    if (this.prevBeta === null) this.prevBeta = beta;
+
+    const { isWheel, curvedSteer } = this.updateDriverInputs(dt, input, speed, assist >= 0.5);
+
+    // Steering: generous lock (more of it when counter-steering a slide, like a drift car's extended lock),
+    // plus an automatic counter-steer toward the front axle's direction of travel.
+    // In a slide the nose points into the turn: beta < 0 is a right-hand drift, so steering left (+) counters it.
+    const counterSteering = curvedSteer * beta < 0;
+    const baseLock = lerp(0.62, 0.4, THREE.MathUtils.smoothstep(speed, 6, 32));
+    const lock = counterSteering ? Math.max(baseLock, Math.min(0.85, Math.abs(beta) + 0.22)) : baseLock;
+    const vLongEff = Math.max(vLong, 3.0);
+    const alignAngle = THREE.MathUtils.clamp(-Math.atan2(vLat - this.yawRate * this.lf, vLongEff), -0.75, 0.75);
+    const counterBlend =
+      lerp(isWheel ? 0.12 : 0.35, isWheel ? 0.8 : 0.92, assist) * THREE.MathUtils.smoothstep(Math.abs(beta), 0.03, 0.14);
+    const targetWheelAngle = THREE.MathUtils.clamp(curvedSteer * lock + alignAngle * counterBlend, -0.8, 0.8);
+    this.steerAngle = lerp(this.steerAngle, targetWheelAngle, 1 - Math.exp(-(isWheel ? 30 : 26) * dt));
+
+    // Longitudinal: power, brakes (with the usual stop-then-reverse hold), handbrake drag, drag.
+    const topSpeed = lerp(38, 25, assist);
+    let aDrive = 0;
+    this.braking = false;
+    let powerShare = 0;
+    if (this.smoothThrottle > 0.01) {
+      const speedNorm = Math.min(1, Math.max(0, vLong) / topSpeed);
+      const powerCurve = 1.0 - 0.6 * speedNorm;
+      aDrive += this.smoothThrottle * lerp(13.0, 9.6, assist) * powerCurve * (1 - lerp(0.3, 0.6, assist) * this.rearWheelspin);
+      powerShare = this.smoothThrottle * powerCurve;
+    }
+    if (this.smoothBrake > 0.01) {
+      if (vLong > 0.8) {
+        aDrive -= this.smoothBrake * 22.0;
+        this.braking = true;
+        this.stopHoldTimer = 0;
+      } else if (vLong > -0.25 && this.stopHoldTimer < 0.3) {
+        aDrive -= Math.sign(vLong) * Math.min(Math.abs(vLong) / dt, 18.0);
+        this.braking = true;
+        this.stopHoldTimer += dt;
+      } else {
+        aDrive -= this.smoothBrake * 8.2;
+        this.braking = true;
+      }
+    } else {
+      this.stopHoldTimer = 0;
+    }
+    if (input.handbrake) {
+      if (Math.abs(vLong) > 0.4) aDrive -= Math.sign(vLong) * (speed > 8 ? 3.2 : 1.5);
+      this.braking = true;
+    }
+    const liftEngineBrake = this.smoothThrottle < 0.05 && this.smoothBrake < 0.05 && vLong > 1.0 ? 1.2 : 0;
+    const aLong =
+      aDrive - 0.00112 * vLong * Math.abs(vLong) - (Math.abs(vLong) > 0.05 ? 0.32 * Math.sign(vLong) : 0) - liftEngineBrake;
+
+    // Axle loads with longitudinal weight transfer (lift-off and braking load the nose).
+    const staticWeight = this.mass * GRAVITY;
+    const weightTransfer = THREE.MathUtils.clamp(
+      (this.prevLongAccel * this.mass * this.cgHeight) / this.wheelbase,
+      -0.15 * staticWeight,
+      0.15 * staticWeight
+    );
+    const fzFront = staticWeight * (this.lr / this.wheelbase) - weightTransfer;
+    const fzRear = staticWeight * (this.lf / this.wheelbase) + weightTransfer;
+
+    let aLat = 0;
+    let tireSlipLoad = 0;
+    if (speed < 2.4 || vLong < -0.3) {
+      const targetYawRate = (vLong / this.wheelbase) * Math.tan(curvedSteer * lock);
+      this.yawRate = lerp(this.yawRate, targetYawRate, 1 - Math.exp(-16 * dt));
+      aLat = THREE.MathUtils.clamp(-vLat * 10.0, -18.0, 18.0);
+      if (speed < 0.08 && Math.abs(aDrive) < 0.25) {
+        this.velocity.set(0, 0, 0);
+        this.yawRate = 0;
+      } else {
+        this.velocity.x += (fwdX * aLong + rightX * aLat) * dt;
+        this.velocity.z += (fwdZ * aLong + rightZ * aLat) * dt;
+      }
+      this.simYaw += this.yawRate * dt;
+    } else {
+      const alphaFront = Math.atan2(vLat - this.yawRate * this.lf, vLongEff) + this.steerAngle;
+      const alphaRear = Math.atan2(vLat + this.yawRate * this.lr, vLongEff);
+
+      // Rear wheelspin: once the rear is sliding, throttle keeps the tyres spinning and their side grip low,
+      // so the throttle holds (or grows) the drift angle. Lifting lets the rear hook back up.
+      const sliding = THREE.MathUtils.smoothstep(Math.abs(alphaRear), 0.05, 0.22);
+      const launchSpin = THREE.MathUtils.smoothstep(powerShare, 0.75, 1.0) * 0.35;
+      const spinTarget = this.smoothThrottle * Math.max(sliding, launchSpin);
+      this.rearWheelspin = lerp(this.rearWheelspin, spinTarget, 1 - Math.exp(-(spinTarget > this.rearWheelspin ? 14 : 10) * dt));
+      const tractionUse = 0.45 * powerShare;
+      let rearLatScale = (1 - this.rearWheelspin * lerp(0.62, 0.5, assist)) * Math.sqrt(1 - tractionUse * tractionUse);
+      let frontLatScale = 1;
+      if (input.handbrake) {
+        rearLatScale *= 0.42;
+        frontLatScale = 0.96;
+      }
+      if (this.braking && !input.handbrake) frontLatScale *= 1 - 0.15 * this.smoothBrake;
+
+      // Drift setup balance: the rear axle carries 54% of the weight but slightly less grip capacity.
+      const muFront = lerp(1.34, 1.4, assist) * frontLatScale;
+      const muRear = lerp(1.1, 1.16, assist) * rearLatScale;
+      const fyFront = -evalTireLateralForce(alphaFront, 0.15, fzFront * muFront, 0.88);
+      const fyRear = -evalTireLateralForce(alphaRear, 0.13, fzRear * muRear, 0.85);
+
+      const cornerDrag = (Math.abs(fyFront * Math.sin(this.steerAngle)) / this.mass) * 0.35;
+      aLat = (fyFront + fyRear) / this.mass;
+      let yawTorque = -this.lf * fyFront + this.lr * fyRear;
+
+      // Drift angle hold: once sliding, the throttle sets the angle the car settles at (more gas = more angle),
+      // steering into the slide adds angle, steering out of it or braking lets it straighten up for a
+      // transition. Pro keeps a light touch of it; Kids lean on it heavily.
+      const betaRate = (beta - this.prevBeta) / dt;
+      const absBeta = Math.abs(beta);
+      const engage = THREE.MathUtils.smoothstep(absBeta, lerp(0.12, 0.06, assist), lerp(0.22, 0.14, assist));
+      let steerInto = 0;
+      let holdBeta = 0;
+      let holdStrength = 0;
+      if (engage > 0 && speed > 6) {
+        steerInto = curvedSteer * Math.sign(beta);
+        holdBeta = THREE.MathUtils.clamp(
+          0.2 + 0.32 * this.smoothThrottle + 0.14 * steerInto - 0.2 * this.smoothBrake,
+          0.05,
+          lerp(0.95, 0.62, assist)
+        );
+        holdStrength = engage * (steerInto < -0.5 ? 0.35 : 1);
+        yawTorque +=
+          lerp(0.8, 1.0, assist) * holdStrength *
+          (Math.sign(beta) * (holdBeta - absBeta) * lerp(9000, 14000, assist) - betaRate * 4500);
+      }
+      // Spin limiter: past the assist's maximum angle a firm restoring torque swings the nose back.
+      const betaExcess = absBeta - lerp(1.05, 0.75, assist);
+      if (betaExcess > 0) {
+        yawTorque -= Math.sign(beta) * betaExcess * lerp(16000, 32000, assist);
+        this.escActive = true;
+      }
+      yawTorque -= this.yawRate * 1200;
+
+      // Side forces of a sliding car partly oppose its travel. Drift tyres on sealed concrete skate more than
+      // they scrub, so only part of that drag is kept and a held drift keeps its speed on the throttle.
+      let axW = fwdX * (aLong - cornerDrag) + rightX * aLat;
+      let azW = fwdZ * (aLong - cornerDrag) + rightZ * aLat;
+      const tangX = this.velocity.x / speed;
+      const tangZ = this.velocity.z / speed;
+      const latAlongTravel = aLat * (rightX * tangX + rightZ * tangZ);
+      if (latAlongTravel < 0) {
+        const relief = -latAlongTravel * lerp(0.6, 0.3, assist) * THREE.MathUtils.smoothstep(absBeta, 0.08, 0.3);
+        axW += tangX * relief;
+        azW += tangZ * relief;
+      }
+      // Kids / Sport line assist: steering into a held drift tightens its arc, so a slide can follow the
+      // corner instead of washing out into the outside wall.
+      if (holdStrength > 0 && steerInto > 0) {
+        const lineAccel = assist * assist * 3.2 * steerInto * holdStrength;
+        const turnSign = -Math.sign(beta); // beta < 0 is a right-hand drift: push toward the right
+        axW += -tangZ * turnSign * lineAccel;
+        azW += tangX * turnSign * lineAccel;
+      }
+      this.velocity.x += axW * dt;
+      this.velocity.z += azW * dt;
+      this.yawRate += (yawTorque / this.iz) * dt;
+      // Kids / Sport angle servo: steer the yaw rate so the slip angle settles on the held angle.
+      if (holdStrength > 0) {
+        const velYawRate = this.yawRate - betaRate;
+        const desiredYawRate = velYawRate + Math.sign(beta) * (holdBeta - absBeta) * 4.0;
+        const servo = 7 * assist * assist * holdStrength;
+        this.yawRate += (desiredYawRate - this.yawRate) * (1 - Math.exp(-servo * dt));
+      }
+      if (speed < 4.5 && vLong > 0) {
+        const blend = THREE.MathUtils.clamp((speed - 2.4) / 2.1, 0, 1);
+        this.yawRate = lerp((vLong / this.wheelbase) * Math.tan(this.steerAngle), this.yawRate, blend);
+      }
+      this.simYaw += this.yawRate * dt;
+
+      const slideAmount = THREE.MathUtils.smoothstep(Math.abs(alphaRear), 0.1, 0.45);
+      tireSlipLoad = THREE.MathUtils.clamp(slideAmount + (input.handbrake && speed > 6 ? 0.35 : 0), 0, 1);
+    }
+
+    const newSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    if (newSpeed > topSpeed) {
+      this.velocity.x *= topSpeed / newSpeed;
+      this.velocity.z *= topSpeed / newSpeed;
+    }
+    this.simPosition.x += this.velocity.x * dt;
+    this.simPosition.z += this.velocity.z * dt;
+
+    this.prevBeta = beta;
+    this.resolveTrackAndBarriers(dt, forgivingWalls);
+    this.updateAttitudeAndDrivetrain(dt, aLong, aLat, fwdX, fwdZ, tireSlipLoad);
+  }
+
+  /**
+   * Smooth the pedals and shape the driver's steering (Thrustmaster 458 wheel, analog stick or keyboard).
+   * Updates smoothThrottle / smoothBrake / steerInput and returns the response-curved steering command.
+   */
+  private updateDriverInputs(
+    dt: number,
+    input: CarInput,
+    speed: number,
+    isEasy: boolean
+  ): { isWheel: boolean; isAnalog: boolean; rawSteer: number; curvedSteer: number } {
+    const isWheel = input.inputSource === 'wheel';
+    const isAnalog = isWheel || Boolean(input.isAnalog);
+    const rawThrottle = THREE.MathUtils.clamp(input.throttle, 0, 1);
+    const rawBrake = THREE.MathUtils.clamp(input.brake, 0, 1);
+    const rawSteer = THREE.MathUtils.clamp(input.steer, -1, 1);
+
+    // Higher pedal bandwidth for physical analog pedals (crisp trail-braking & launch modulation)
+    const throttleRate = isWheel ? 38 : 20;
+    const brakeRate = isWheel ? 42 : 24;
+    this.smoothThrottle = THREE.MathUtils.lerp(this.smoothThrottle, rawThrottle, 1 - Math.exp(-throttleRate * dt));
+    this.smoothBrake = THREE.MathUtils.lerp(this.smoothBrake, rawBrake, 1 - Math.exp(-brakeRate * dt));
+
+    if (isWheel) {
+      // Thrustmaster Ferrari 458 Italia (270 deg +/-135 deg):
+      // In 'easy' mode: calm progressive curve sign(x) * (0.38 * |x| + 0.62 * |x|^1.95), filter rate 20
+      // In 'sport'/'track' mode: refined progressive curve sign(x) * (0.58 * |x| + 0.42 * |x|^1.75), filter rate 30
+      const absSteer = Math.abs(rawSteer);
+      let shaped: number;
+      let filterRate: number;
+      if (isEasy) {
+        shaped = Math.sign(rawSteer) * (0.38 * absSteer + 0.62 * Math.pow(absSteer, 1.95));
+        filterRate = 20;
+      } else {
+        shaped = Math.sign(rawSteer) * (0.58 * absSteer + 0.42 * Math.pow(absSteer, 1.75));
+        filterRate = 30;
+      }
+      this.steerInput = THREE.MathUtils.lerp(this.steerInput, shaped, 1 - Math.exp(-filterRate * dt));
+    } else if (isAnalog) {
+      // Direct high-bandwidth analog stick curve
+      const shaped = Math.sign(rawSteer) * (0.55 * Math.abs(rawSteer) + 0.45 * Math.pow(Math.abs(rawSteer), 2.1));
+      this.steerInput = THREE.MathUtils.lerp(this.steerInput, shaped, 1 - Math.exp(-24 * dt));
+    } else {
+      // Progressive keyboard ramp-in, razor-fast recenter & chicane reversal
+      const highSpeedFrac = THREE.MathUtils.smoothstep(speed, 16, 56);
+      const rampInRate = isEasy
+        ? THREE.MathUtils.lerp(4.4, 2.2, highSpeedFrac)
+        : THREE.MathUtils.lerp(5.4, 2.75, highSpeedFrac);
+      const centerReturnRate = isEasy ? 14.0 : 12.0;
+      const reverseRate = isEasy ? 15.0 : 14.0;
+
+      if (Math.abs(rawSteer) < 0.02) {
+        const stepBack = centerReturnRate * dt;
+        if (Math.abs(this.steerInput) <= stepBack) this.steerInput = 0;
+        else this.steerInput -= Math.sign(this.steerInput) * stepBack;
+      } else {
+        const reversing = this.steerInput * rawSteer < -0.01;
+        const rate = reversing ? reverseRate : rampInRate;
+        const delta = rawSteer - this.steerInput;
+        const maxStep = rate * dt;
+        if (Math.abs(delta) <= maxStep) this.steerInput = rawSteer;
+        else this.steerInput += Math.sign(delta) * maxStep;
+      }
+    }
+
+    // Non-linear digital response curve so short taps (0.10-0.25s) give surgical precision while holds reach 100%
+    const curvedSteer = isAnalog
+      ? this.steerInput
+      : Math.sign(this.steerInput) *
+        (0.30 * Math.abs(this.steerInput) + 0.70 * Math.pow(Math.abs(this.steerInput), 1.75));
+    return { isWheel, isAnalog, rawSteer, curvedSteer };
+  }
+
+  /** Project onto the track spline and glide along the barriers (forgiving street-circuit walls). */
+  private resolveTrackAndBarriers(dt: number, isEasy: boolean): void {
     // 8. Track spline projection & forgiving AAA street-barrier wall-glide
     let sample = this.track.projectPoint(this.simPosition, this.trackHintIdx);
     this.trackHintIdx = sample.index;
@@ -902,7 +1153,17 @@ export class PorschePhysics {
     }
 
     this.lastSample = sample;
+  }
 
+  /** Suspension attitude, G telemetry, wheel spin and the PDK gearbox after a fixed step. */
+  private updateAttitudeAndDrivetrain(
+    dt: number,
+    aLong: number,
+    aLat: number,
+    fwdX: number,
+    fwdZ: number,
+    tireSlipLoad: number
+  ): void {
     // 9. Suspension pitch/roll, G-meter telemetry, wheel spin, 6-speed PDK gearbox
     const postLong = this.velocity.x * fwdX + this.velocity.z * fwdZ;
     this.prevLongAccel = THREE.MathUtils.lerp(this.prevLongAccel, aLong, 1 - Math.exp(-16 * dt));
