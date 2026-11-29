@@ -1170,6 +1170,46 @@ body {
   }
 }
 
+/* ---------- Weather & level-set conditions ---------- */
+.weather-card.weather-winter:hover {
+  border-color: rgba(190, 228, 255, 0.6);
+  background: rgba(190, 228, 255, 0.08);
+}
+
+.weather-card.weather-winter.active {
+  border-color: #cfeaff;
+  background: rgba(190, 228, 255, 0.14);
+  box-shadow: 0 0 0 1px rgba(207, 234, 255, 0.4), 0 8px 20px rgba(150, 200, 255, 0.18);
+}
+
+.weather-card.weather-winter .handling-card-tag {
+  color: #dff1ff;
+}
+
+.conditions-lock {
+  margin-left: 8px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  color: #7ee787;
+  text-transform: none;
+}
+
+.conditions-section.locked-by-level .field-card {
+  cursor: default;
+  pointer-events: none;
+}
+
+.conditions-section.locked-by-level .field-card:not(.active) {
+  opacity: 0.38;
+}
+
+.kids-card-cond {
+  font-size: 9.5px;
+  color: #cfd9ea;
+  margin-bottom: 2px;
+  white-space: nowrap;
+}
+
 /* ---------- Drift Academy ---------- */
 .mode-grid {
   grid-template-columns: repeat(2, 1fr);

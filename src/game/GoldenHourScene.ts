@@ -6,6 +6,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { PropInstanceMeta, TrackMeta } from './TrackSpline';
 import { taillightIntensity } from './CarLights';
+import { Snowfall, SnowUniforms, createSnowUniforms, patchWorldForSnow } from './WinterScene';
 
 export interface CarRig {
   root: THREE.Group;
@@ -88,6 +89,10 @@ export class GoldenHourScene {
 
   // Night mode: a high cool moon over the estuary replaces the sun as the shadow-casting key light
   private nightMode = false;
+  // Winter preset: snow cover in every world material, falling snow and a frozen estuary
+  private winterMode = false;
+  readonly snowUniforms: SnowUniforms = createSnowUniforms();
+  readonly snowfall = new Snowfall();
   readonly moonDir = new THREE.Vector3(0.55, 0.32, 0.77).normalize();
   private playerHeadLight: THREE.SpotLight | null = null;
   private readonly headlightMats: THREE.MeshStandardMaterial[] = [];
@@ -112,6 +117,9 @@ export class GoldenHourScene {
     uSunElev: { value: number };
     uNight: { value: number };
     uMoonDir: { value: THREE.Vector3 };
+    uWinter: { value: number };
+    uKeyCol: { value: THREE.Vector3 };
+    uHemiCol: { value: THREE.Vector3 };
   } | null = null;
 
   private sunGlareSprite: THREE.Sprite | null = null;
@@ -578,6 +586,9 @@ export class GoldenHourScene {
       uSunElev: { value: 7.5 },
       uNight: { value: 0.0 },
       uMoonDir: { value: this.moonDir.clone() },
+      uWinter: { value: 0.0 },
+      uKeyCol: { value: new THREE.Vector3(1, 0.7, 0.4) },
+      uHemiCol: { value: new THREE.Vector3(0.6, 0.5, 0.5) },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -596,6 +607,9 @@ export class GoldenHourScene {
         uniform float uSunElev;
         uniform float uNight;
         uniform vec3 uMoonDir;
+        uniform float uWinter;
+        uniform vec3 uKeyCol;
+        uniform vec3 uHemiCol;
         varying vec3 vWorldPos;
 
         float hash21(vec2 p) {
@@ -692,6 +706,43 @@ export class GoldenHourScene {
           return col;
         }
 
+        // Winter: the estuary is frozen solid under wind-packed snow, with bare blue ice patches,
+        // pressure ridges and (at night) warm lamp pools along the Torinranta quay.
+        vec3 frozenEstuary(vec2 p, float dist, vec3 V, vec3 L, bool night, float dayFrac, vec3 horizonCol) {
+          float lod = smoothstep(900.0, 60.0, dist);
+          float big = vnoiseGrad(p * 0.011).x * 0.6 + vnoiseGrad(p * 0.027 + 13.0).x * 0.4;
+          float mid = vnoiseGrad(p * 0.09 + 5.0).x;
+          float fine = vnoiseGrad(p * 0.55 - 3.0).x;
+          float drift = vnoiseGrad(vec2(p.x * 0.05 + p.y * 0.02, p.y * 0.012)).x;
+          float bare = smoothstep(0.55, 0.70, big * 0.75 + mid * 0.25 + (drift - 0.5) * 0.3);
+          float ridge = 1.0 - smoothstep(0.0, 0.035, abs(vnoiseGrad(p * 0.035 + 41.0).x - 0.5));
+          vec3 snowAlb = vec3(0.80, 0.835, 0.89) * (0.93 + 0.07 * mix(0.5, fine, lod));
+          vec3 iceAlb = vec3(0.20, 0.27, 0.33);
+          vec3 alb = mix(snowAlb, iceAlb, bare * 0.85);
+          alb *= 1.0 - ridge * 0.14 * lod; // wind-blown pressure ridges throw thin blue shadows
+          alb *= 0.94 + 0.06 * drift;  // long drift streaks
+          vec3 Nn = normalize(vec3((mid - 0.5) * 0.06 * lod, 1.0, (fine - 0.5) * 0.06 * lod));
+          float ndl = max(dot(Nn, L), 0.0);
+          // Lambert like the lit snow on land: key light + sky fill (+ a little blue sky bounce).
+          // Sky-dome fill (what the environment map gives the snow on land): cool blue by day.
+          vec3 skyFill = night ? vec3(0.03, 0.04, 0.07) : mix(vec3(0.62, 0.66, 0.92), vec3(0.70, 0.82, 1.05), dayFrac);
+          vec3 col = alb * (uKeyCol * ndl + uHemiCol + skyFill) * (night ? 0.3183 : 0.48);
+          // Bare ice keeps a soft sky reflection.
+          float NdotV = max(dot(Nn, V), 0.0);
+          float fres = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
+          vec3 R = reflect(-V, Nn);
+          R.y = max(R.y, 0.002);
+          vec3 skyRefl = night ? evalReflectedNightSky(R, L) : evalReflectedSky(R, L, dayFrac, dist);
+          col = mix(col, skyRefl, fres * (0.15 + 0.55 * bare));
+          vec3 H = normalize(L + V);
+          col += uKeyCol * pow(max(dot(Nn, H), 0.0), 90.0) * 0.05 * bare;
+          if (night) {
+            float dQuay = distToSegment(p, vec2(-426.0, 114.0), vec2(-208.0, -228.0));
+            col += vec3(1.0, 0.55, 0.22) * 0.05 * (1.0 - smoothstep(4.0, 40.0, dQuay)) * (0.6 + 0.4 * (1.0 - bare));
+          }
+          return col;
+        }
+
         void main() {
           vec2 p = vWorldPos.xz;
           float t = uTime;
@@ -712,7 +763,8 @@ export class GoldenHourScene {
 
           // Distance-LOD rotated non-periodic FBM analytic-gradient wave octaves (fast & zero stripes!)
           vec2 grad = vec2(0.0);
-          if (dist < 720.0) {
+          bool frozen = uWinter > 0.5;
+          if (dist < 720.0 && !frozen) {
             float attBroad = smoothstep(720.0, 90.0, dist);
             mat2 r1 = mat2(0.84, -0.54, 0.54, 0.84);
             vec2 p1 = r1 * (p * 0.052) + vec2(t * 0.09, -t * 0.06);
@@ -798,6 +850,10 @@ export class GoldenHourScene {
           col += sunTint * (glitterTight + glitterMid + glitterBroad) * smoothstep(0.0, 0.25, L.y + 0.12);
           col += vec3(1.25, 0.62, 0.22) * quayLampGlint;
 
+          if (frozen) {
+            col = frozenEstuary(p, dist, V, L, night, dayFrac, horizonCol);
+          }
+
           // Seamless directional horizon melt matching skyMat 1:1 (zero seam at any camera height!)
           float fogFactor = 1.0 - exp(-pow(dist * 0.00024, 2.0));
           float edgeMelt = smoothstep(780.0, 1920.0, dist);
@@ -880,6 +936,7 @@ export class GoldenHourScene {
     }
 
     this.applyTimeOfDayOverrides();
+    this.applyWeatherOverrides();
 
     // Re-bake PMREM immediately when requested (debug hook) or debounced after slider settles
     if (immediateEnvRebake) {
@@ -914,6 +971,39 @@ export class GoldenHourScene {
     if (this.skyUniforms) this.skyUniforms.uNight.value = night ? 1 : 0;
     if (this.waterUniforms) this.waterUniforms.uNight.value = night ? 1 : 0;
     this.setSunElevationDeg(this.sunElevationDeg, true);
+  }
+
+  isWinter(): boolean {
+    return this.winterMode;
+  }
+
+  /** Switch the winter preset (snow cover, snowfall, frozen estuary). Uniform-only: no shader recompiles. */
+  setWinterMode(winter: boolean): void {
+    if (winter === this.winterMode) return;
+    this.winterMode = winter;
+    this.snowUniforms.uSnow.value = winter ? 1 : 0;
+    if (this.waterUniforms) this.waterUniforms.uWinter.value = winter ? 1 : 0;
+    this.snowfall.setVisible(winter);
+    this.setSunElevationDeg(this.sunElevationDeg, false);
+  }
+
+  /** Winter look on top of the time of day: snow bounce light from below, flake tint, ice lighting. */
+  private applyWeatherOverrides(): void {
+    const night = this.nightMode;
+    this.snowUniforms.uSnowNight.value = night ? 1 : 0;
+    if (this.waterUniforms) {
+      const k = this.sunLight.color;
+      const ki = this.sunLight.intensity;
+      this.waterUniforms.uKeyCol.value.set(k.r * ki, k.g * ki, k.b * ki);
+      const h = this.hemiLight.color;
+      const hi = this.hemiLight.intensity * 1.25;
+      this.waterUniforms.uHemiCol.value.set(h.r * hi, h.g * hi, h.b * hi);
+    }
+    if (!this.winterMode) return;
+    // Fresh snow throws light back up under cars, eaves and trees.
+    if (night) this.hemiLight.groundColor.setRGB(0.05, 0.052, 0.07);
+    else this.hemiLight.groundColor.setRGB(0.30, 0.29, 0.33);
+    this.snowfall.setColor(night ? new THREE.Color(0.30, 0.33, 0.42) : new THREE.Color(0.86, 0.82, 0.84));
   }
 
   /** Direction toward the current shadow-casting key light (sun by day, moon at night). */
@@ -2907,6 +2997,12 @@ export class GoldenHourScene {
     this.spawnInstancedProps(propsGltf.scene, 'Prop_Lamp', meta.props.lamps, false);
     this.spawnInstancedProps(propsGltf.scene, 'Prop_Bollard', meta.props.bollards, false);
 
+    // Winter snow cover for the whole world (not the cars): patched once, toggled by a uniform.
+    for (const root of [trackGltf.scene, lmGltf.scene, cityGltf.scene, propsGltf.scene]) {
+      patchWorldForSnow(root, this.snowUniforms);
+    }
+    this.scene.add(this.snowfall.points);
+
     // Porsche 911 GT3 Rig
     const carRoot = new THREE.Group();
     const bodyGroup = new THREE.Group();
@@ -3118,6 +3214,7 @@ export class GoldenHourScene {
     if (this.waterUniforms) {
       this.waterUniforms.uTime.value = timeSec;
     }
+    this.snowfall.update(timeSec, this.camera, this.renderer.domElement.height);
 
     const keyDir = this.keyLightDir;
     // Snap directional shadow camera strictly in light-space texel increments to prevent shadow edge shimmer

@@ -12,6 +12,7 @@ import {
 } from '../src/game/KidsCup';
 import { CarInput, EASY_TOP_SPEED_MS } from '../src/game/PorschePhysics';
 import { RaceResult, loadOuluTrack, simulateRace } from './helpers/raceSim';
+import { weatherGrip } from '../src/game/Weather';
 
 describe('Kids Cup: level ladder', () => {
   it('has five levels that get harder every step', () => {
@@ -27,6 +28,14 @@ describe('Kids Cup: level ladder', () => {
     }
     expect(KIDS_LEVELS[0].topSpeedMs).toBe(EASY_TOP_SPEED_MS);
     expect(KIDS_LEVELS[4].waitMax).toBe(0);
+  });
+
+  it('levels alternate day and night, and the last two are raced on winter snow', () => {
+    expect(KIDS_LEVELS.map((l) => l.timeOfDay)).toEqual(['golden', 'night', 'golden', 'night', 'golden']);
+    expect(KIDS_LEVELS.map((l) => l.weather)).toEqual(['dry', 'dry', 'dry', 'winter', 'winter']);
+    for (let i = 1; i < KIDS_LEVELS.length; i++) {
+      expect(KIDS_LEVELS[i].timeOfDay).not.toBe(KIDS_LEVELS[i - 1].timeOfDay);
+    }
   });
 
   it('rubber-band: rivals ahead ease off, rivals behind push, both capped', () => {
@@ -170,18 +179,43 @@ describe('Kids Cup: simulated races', () => {
     sloppy: simulateRace(track, 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: sloppyKid() }),
   }));
 
-  it('every level runs a full, clean field with the level top speed', () => {
-    for (const { lv, fast } of races) {
+  it('every level runs a full, clean field with the level top speed and road grip', () => {
+    for (const { lv, fast, sloppy } of races) {
       expect(fast.cars).toHaveLength(lv.opponents + 1);
       expect(fast.cars.every((c) => fast.director.isFinished(c.id))).toBe(true);
       expect(fast.cars.every((c) => c.physics.easyTopSpeedMs === lv.topSpeedMs)).toBe(true);
+      expect(fast.cars.every((c) => c.physics.surfaceGrip === weatherGrip(lv.weather))).toBe(true);
       expect(fast.cars.reduce((a, c) => a + c.recoveries, 0)).toBe(0);
+      expect(sloppy.cars.reduce((a, c) => a + c.recoveries, 0)).toBe(0);
     }
   });
 
-  it('rivals get faster on every level', () => {
-    const times = races.map((r) => fastestRival(r.fast));
-    for (let i = 1; i < times.length; i++) expect(times[i]).toBeLessThan(times[i - 1] - 2);
+  it('rivals get faster on every level (same dry road)', () => {
+    const times = KIDS_LEVELS.map((lv) =>
+      fastestRival(simulateRace(track, 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: floorIt, surfaceGrip: 1 }))
+    );
+    // L4 and L5 are tuned for snow, so on a dry road they sit closer together.
+    for (let i = 1; i < times.length; i++) expect(times[i]).toBeLessThan(times[i - 1] - (i >= 4 ? 0 : 2));
+  });
+
+  it('winter snow is slower for everyone, but the kid stays off the barriers', () => {
+    for (const { lv, fast } of races.filter((r) => r.lv.weather === 'winter')) {
+      const dry = simulateRace(track, 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: floorIt, surfaceGrip: 1 });
+      const playerTime = (r: RaceResult) => r.director.getStandings().find((row) => row.isPlayer)!.finishTime ?? Infinity;
+      expect(playerTime(fast)).toBeGreaterThan(playerTime(dry) + 15);
+      expect(fastestRival(fast)).toBeGreaterThan(fastestRival(dry) + 15);
+      const kid = fast.cars.find((c) => c.id === 'player')!;
+      expect(kid.physics.wallHits).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('the winter levels keep getting harder: the winning margin shrinks level by level', () => {
+    const margins = races.map(({ fast }) => {
+      const p = fast.director.getStandings().find((r) => r.isPlayer)!.finishTime ?? Infinity;
+      return fastestRival(fast) - p;
+    });
+    expect(margins[3]).toBeLessThan(margins[2]);
+    expect(margins[4]).toBeLessThan(margins[3]);
   });
 
   it('a fast kid wins all five levels, but level 5 is close', () => {
