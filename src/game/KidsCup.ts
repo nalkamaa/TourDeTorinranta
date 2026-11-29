@@ -28,6 +28,8 @@ export interface KidsLevel {
   timeOfDay: TimeOfDay;
   /** Road conditions: the last levels are raced on slippery winter snow. */
   weather: Weather;
+  /** Drive the circuit the other way round (start/finish stays the same). */
+  reversed: boolean;
 }
 
 export const KIDS_LEVELS: KidsLevel[] = [
@@ -43,6 +45,7 @@ export const KIDS_LEVELS: KidsLevel[] = [
     topSpeedMs: EASY_TOP_SPEED_MS,
     timeOfDay: 'golden',
     weather: 'dry',
+    reversed: false,
   },
   {
     level: 2,
@@ -56,6 +59,7 @@ export const KIDS_LEVELS: KidsLevel[] = [
     topSpeedMs: 41.5,
     timeOfDay: 'night',
     weather: 'dry',
+    reversed: false,
   },
   {
     level: 3,
@@ -69,6 +73,7 @@ export const KIDS_LEVELS: KidsLevel[] = [
     topSpeedMs: 42.5,
     timeOfDay: 'golden',
     weather: 'dry',
+    reversed: false,
   },
   {
     level: 4,
@@ -82,6 +87,7 @@ export const KIDS_LEVELS: KidsLevel[] = [
     topSpeedMs: 43.5,
     timeOfDay: 'night',
     weather: 'winter',
+    reversed: true,
   },
   {
     level: 5,
@@ -95,6 +101,7 @@ export const KIDS_LEVELS: KidsLevel[] = [
     topSpeedMs: 44.5,
     timeOfDay: 'golden',
     weather: 'winter',
+    reversed: false,
   },
 ];
 

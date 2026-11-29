@@ -10,6 +10,7 @@ import {
   selectKidsLevel,
   serializeKidsProgress,
 } from '../src/game/KidsCup';
+import type { KidsLevel } from '../src/game/KidsCup';
 import { CarInput, EASY_TOP_SPEED_MS } from '../src/game/PorschePhysics';
 import { RaceResult, loadOuluTrack, simulateRace } from './helpers/raceSim';
 import { weatherGrip } from '../src/game/Weather';
@@ -36,6 +37,10 @@ describe('Kids Cup: level ladder', () => {
     for (let i = 1; i < KIDS_LEVELS.length; i++) {
       expect(KIDS_LEVELS[i].timeOfDay).not.toBe(KIDS_LEVELS[i - 1].timeOfDay);
     }
+  });
+
+  it('level 4 is driven the other way round; the others use the usual direction', () => {
+    expect(KIDS_LEVELS.map((l) => l.reversed)).toEqual([false, false, false, true, false]);
   });
 
   it('rubber-band: rivals ahead ease off, rivals behind push, both capped', () => {
@@ -173,10 +178,13 @@ function fastestRival(r: RaceResult): number {
 }
 
 describe('Kids Cup: simulated races', () => {
+  /** Level 4 is driven the other way round; every other level uses the usual direction. */
+  const trackFor = (lv: KidsLevel) => (lv.reversed ? track.reversed() : track);
+
   const races = KIDS_LEVELS.map((lv) => ({
     lv,
-    fast: simulateRace(track, 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: floorIt }),
-    sloppy: simulateRace(track, 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: sloppyKid() }),
+    fast: simulateRace(trackFor(lv), 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: floorIt }),
+    sloppy: simulateRace(trackFor(lv), 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: sloppyKid() }),
   }));
 
   it('every level runs a full, clean field with the level top speed and road grip', () => {
@@ -192,7 +200,7 @@ describe('Kids Cup: simulated races', () => {
 
   it('rivals get faster on every level (same dry road)', () => {
     const times = KIDS_LEVELS.map((lv) =>
-      fastestRival(simulateRace(track, 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: floorIt, surfaceGrip: 1 }))
+      fastestRival(simulateRace(trackFor(lv), 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: floorIt, surfaceGrip: 1 }))
     );
     // L4 and L5 are tuned for snow, so on a dry road they sit closer together.
     for (let i = 1; i < times.length; i++) expect(times[i]).toBeLessThan(times[i - 1] - (i >= 4 ? 0 : 2));
@@ -200,7 +208,7 @@ describe('Kids Cup: simulated races', () => {
 
   it('winter snow is slower for everyone, but the kid stays off the barriers', () => {
     for (const { lv, fast } of races.filter((r) => r.lv.weather === 'winter')) {
-      const dry = simulateRace(track, 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: floorIt, surfaceGrip: 1 });
+      const dry = simulateRace(trackFor(lv), 'easy', 0, fastKid, 400, 1 / 60, { kidsLevel: lv, playerInput: floorIt, surfaceGrip: 1 });
       const playerTime = (r: RaceResult) => r.director.getStandings().find((row) => row.isPlayer)!.finishTime ?? Infinity;
       expect(playerTime(fast)).toBeGreaterThan(playerTime(dry) + 15);
       expect(fastestRival(fast)).toBeGreaterThan(fastestRival(dry) + 15);

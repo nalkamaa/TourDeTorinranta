@@ -368,6 +368,9 @@ async function bootstrap(): Promise<void> {
   const lapTracker = new LapTracker();
 
   let track: TrackSpline;
+  let forwardTrack: TrackSpline;
+  let reverseTrack: TrackSpline;
+  let trackReversed = false;
   let physics: PorschePhysics;
   let carRig: CarRig;
   let ghost: GhostCar;
@@ -390,6 +393,7 @@ async function bootstrap(): Promise<void> {
   let playerAutopilot: AIDriver | null = null;
   let autopilotFloorIt = false;
   let racingLine: number[] = [];
+  let reverseRacingLine: number[] = [];
 
   // Kids Cup career: five levels in Easy (Kids) mode, progress kept in localStorage.
   let kidsProgress = loadKidsProgress();
@@ -628,7 +632,23 @@ async function bootstrap(): Promise<void> {
     syncCarRigFromPhysics();
   }
 
+  /** Drive the street circuit either way round. Kids Cup reverse levels use the reversed line. */
+  function useTrackDirection(reversed: boolean): void {
+    if (reversed === trackReversed) return;
+    trackReversed = reversed;
+    track = reversed ? reverseTrack : forwardTrack;
+    const line = reversed ? reverseRacingLine : racingLine;
+    const key = reversed ? 'reverse' : 'forward';
+    streetPhysics.setTrack(track);
+    ghost.setTrack(track, key);
+    for (const op of opponents) {
+      op.physics.setTrack(track);
+      op.driver.setTrack(track, line);
+    }
+  }
+
   function setupRaceField(): void {
+    useTrackDirection(selectedKidsLevel()?.reversed ?? false);
     applyConditions();
     const count = Math.min(effectiveFieldSize(), opponents.length);
     if (count <= 0) {
@@ -818,6 +838,7 @@ async function bootstrap(): Promise<void> {
   function handleTeleportLandmark(lm: LandmarkMeta): void {
     if (!physics) return;
     if (gameMode === 'drift') setGameMode('circuit');
+    useTrackDirection(false); // landmark track indices refer to the forward direction
     debugPhotoCam = null;
     hud.showLandmark(lm);
     if (cameraRig.photoMode) {
@@ -965,6 +986,8 @@ async function bootstrap(): Promise<void> {
 
   // Load Blender assets + track metadata
   track = await TrackSpline.load('./track_meta.json');
+  forwardTrack = track;
+  reverseTrack = track.reversed();
   physics = new PorschePhysics(track);
   streetPhysics = physics;
   const savedMode = loadSavedHandlingMode();
@@ -991,7 +1014,8 @@ async function bootstrap(): Promise<void> {
   });
   hud.mountDriftSection(driftHud.section);
   const driftBot = new DriftAutopilot(driftTrack, driftPhysics);
-  racingLine = buildRacingLine(track);
+  racingLine = buildRacingLine(forwardTrack);
+  reverseRacingLine = buildRacingLine(reverseTrack);
   opponents = OPPONENT_ROSTER.map((profile) => {
     const oppPhysics = new PorschePhysics(track);
     oppPhysics.setHandlingMode(savedMode);
@@ -1082,6 +1106,7 @@ async function bootstrap(): Promise<void> {
   window.__OULU_DEBUG__ = {
     teleport: (nameOrIdx: string | number) => {
       if (gameMode === 'drift') setGameMode('circuit');
+      useTrackDirection(false); // landmark and index lookups below use the forward direction
       hud.hideModal();
       debugPhotoCam = null;
       if (cameraRig.photoMode) {
@@ -1354,7 +1379,7 @@ async function bootstrap(): Promise<void> {
     setAutopilot: (enabled: boolean, style: 'steady' | 'floorIt' = 'steady') => {
       autopilotFloorIt = enabled && style === 'floorIt';
       playerAutopilot = enabled
-        ? new AIDriver('player', track, physics, { skill: 0.97, laneBias: 0, aggression: 0.7, seed: 7 }, racingLine)
+        ? new AIDriver('player', track, physics, { skill: 0.97, laneBias: 0, aggression: 0.7, seed: 7 }, trackReversed ? reverseRacingLine : racingLine)
         : null;
       playerAutopilot?.reset();
       return playerAutopilot !== null;

@@ -166,20 +166,30 @@ export class AIDriver {
   private profileMode: HandlingMode | null = null;
   private profileTopSpeed = 0;
   private profileGrip = 1;
-  private readonly line: number[];
+  private line: number[];
   private targetLateral = 0;
   private stuckTimer = 0;
   private lapPhase = 0;
+  private track: TrackSpline;
 
   constructor(
     readonly id: string,
-    private readonly track: TrackSpline,
+    track: TrackSpline,
     readonly car: PorschePhysics,
     readonly personality: DriverPersonality,
     racingLine?: number[]
   ) {
+    this.track = track;
     this.line = racingLine ?? buildRacingLine(track);
     this.lapPhase = (personality.seed % 1000) / 1000;
+  }
+
+  /** Follow another direction of the circuit with its own racing line (the speed profile is rebuilt). */
+  setTrack(track: TrackSpline, racingLine: number[]): void {
+    this.track = track;
+    this.line = racingLine;
+    this.profile = [];
+    this.profileMode = null;
   }
 
   reset(): void {

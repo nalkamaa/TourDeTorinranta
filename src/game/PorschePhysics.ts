@@ -157,9 +157,19 @@ export class PorschePhysics {
   private readonly wheelRadius = 0.34;
   private readonly gearTopSpeeds = [17.8, 27.5, 37.5, 47.5, 57.5, 67.5];
 
-  constructor(private readonly track: TrackSpline) {
+  private track: TrackSpline;
+
+  constructor(track: TrackSpline) {
+    this.track = track;
     this.lastSample = this.track.projectPoint(new THREE.Vector3(), 0);
     this.resetToStart();
+  }
+
+  /** Drive on another line through the same circuit (e.g. the reverse direction). Place the car after. */
+  setTrack(track: TrackSpline): void {
+    this.track = track;
+    this.trackHintIdx = 0;
+    this.lastSample = this.track.projectPoint(this.simPosition, 0);
   }
 
   get maxLateralOffset(): number {
