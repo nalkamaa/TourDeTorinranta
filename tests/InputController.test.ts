@@ -266,6 +266,22 @@ describe('InputController: native XInput mapping', () => {
     expect(ic.poll(NO_KEYS, RACING).handbrake).toBe(true);
   });
 
+  it('Start / A skips the champion\'s drive to the podium (once per press)', () => {
+    const PODIUM = { racePhase: 'podium', inPhotoMode: false } as const;
+    const { ic, es, cb } = wheelWithBridge();
+    es.emit(xinput({ buttons: XINPUT_START }));
+    ic.poll(NO_KEYS, PODIUM);
+    expect(cb.onStartOrRestart).toHaveBeenCalledTimes(1);
+    es.emit(xinput({ buttons: XINPUT_START }));
+    ic.poll(NO_KEYS, PODIUM);
+    expect(cb.onStartOrRestart).toHaveBeenCalledTimes(1);
+    es.emit(xinput({ buttons: 0 }));
+    ic.poll(NO_KEYS, PODIUM);
+    es.emit(xinput({ buttons: XINPUT_A }));
+    ic.poll(NO_KEYS, PODIUM);
+    expect(cb.onStartOrRestart).toHaveBeenCalledTimes(2);
+  });
+
   it('ignores a stale bridge (> 2 s without packets)', () => {
     const now = vi.spyOn(performance, 'now');
     now.mockReturnValue(1000);
