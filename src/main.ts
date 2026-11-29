@@ -460,6 +460,10 @@ async function bootstrap(): Promise<void> {
         endCeremony();
         return;
       }
+      if (racePhase === 'podium') {
+        startCeremony();
+        return;
+      }
       hud.hideModal();
       startRace();
     },
@@ -1576,7 +1580,8 @@ async function bootstrap(): Promise<void> {
 
   /** Spatial engine sound of the rivals around the camera (nearest few get a voice). */
   function updateOpponentAudio(inPhotoMode: boolean): void {
-    const audible = director && activeOpponents.length > 0 && racePhase !== 'menu';
+    // Rivals are parked out of sight during the champion's drive to the podium: keep their engines quiet.
+    const audible = director && activeOpponents.length > 0 && racePhase !== 'menu' && racePhase !== 'podium';
     if (!audible) {
       audio.updateOpponents([], null);
       return;

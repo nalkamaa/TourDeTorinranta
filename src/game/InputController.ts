@@ -368,6 +368,10 @@ export class InputController {
       }
       this.callbacks.onStartOrRestart();
     }
+    // Kids Cup champion's drive to the podium: Start or A skips the drive to the ceremony.
+    if (ctx.racePhase === 'podium' && ((btns.start && !this.prevStartBtn) || (btns.a && !this.prevABtn))) {
+      this.callbacks.onStartOrRestart();
+    }
     if (!btns.a) {
       this.suppressHandbrakeUntilARelease = false;
     }
