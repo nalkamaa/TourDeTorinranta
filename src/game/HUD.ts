@@ -96,6 +96,7 @@ export class HUD {
   private readonly landmarkBanner: HTMLElement;
   private readonly landmarkNameEl: HTMLElement;
   private readonly landmarkSubEl: HTMLElement;
+  private readonly podiumGuideEl: HTMLElement;
   private readonly photoBannerEl: HTMLElement;
   private readonly turnCalloutEl: HTMLElement;
   private readonly countdownEl: HTMLElement;
@@ -225,6 +226,8 @@ export class HUD {
         <div class="landmark-name" id="landmark-name">Kauppatori</div>
         <div class="landmark-sub" id="landmark-sub">Market Square Waterfront</div>
       </div>
+
+      <div class="hud-panel podium-guide" id="podium-guide"></div>
 
       <div class="hud-panel photo-banner" id="photo-banner">
         PHOTO MODE • Drag to Look • WASD + Q/E Fly (Shift Fast) • Scroll Zoom • Click Minimap Pin • H Hide HUD • P Exit
@@ -454,6 +457,7 @@ export class HUD {
     this.landmarkBanner = root.querySelector('#landmark-banner')!;
     this.landmarkNameEl = root.querySelector('#landmark-name')!;
     this.landmarkSubEl = root.querySelector('#landmark-sub')!;
+    this.podiumGuideEl = root.querySelector('#podium-guide')!;
     this.photoBannerEl = root.querySelector('#photo-banner')!;
     this.turnCalloutEl = root.querySelector('#turn-callout')!;
     this.countdownEl = root.querySelector('#hud-countdown')!;
@@ -1049,6 +1053,16 @@ export class HUD {
     this.landmarkSubEl.textContent = lm.sub;
     this.landmarkBanner.classList.add('visible');
     this.landmarkHideTimer = 3.2;
+  }
+
+  /** Kids Cup champion's drive to the podium: guide text, or null to hide it. */
+  setPodiumGuide(text: string | null): void {
+    if (text === null) {
+      this.podiumGuideEl.classList.remove('visible');
+      return;
+    }
+    this.podiumGuideEl.textContent = text;
+    this.podiumGuideEl.classList.add('visible');
   }
 
   update(params: {

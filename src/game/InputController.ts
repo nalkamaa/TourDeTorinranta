@@ -46,7 +46,7 @@ export interface WheelActionCallbacks {
 }
 
 export interface InputPollContext {
-  racePhase: 'menu' | 'countdown' | 'racing' | 'finished' | 'ceremony';
+  racePhase: 'menu' | 'countdown' | 'racing' | 'podium' | 'finished' | 'ceremony';
   inPhotoMode: boolean;
 }
 
