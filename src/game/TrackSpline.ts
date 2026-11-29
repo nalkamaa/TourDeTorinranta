@@ -90,6 +90,48 @@ export class TrackSpline {
   }
 
   /**
+   * The same circuit driven the other way round. The start/finish point stays put (index 0), the
+   * order of the points is mirrored, tangents, right vectors and curvature flip sign, and the track
+   * distance runs backwards from the line. Geometry, props and landmarks are unchanged.
+   */
+  reversed(): TrackSpline {
+    const src = this.meta.points;
+    const n = src.length;
+    const L = this.totalLength;
+    const srcIdx = (k: number) => (k === 0 ? 0 : n - k); // reversed index k -> source index
+    const neg = (v: [number, number, number]): [number, number, number] => [-v[0], -v[1], -v[2]];
+
+    const points: TrackPointMeta[] = [];
+    for (let k = 0; k < n; k++) {
+      const p = src[srcIdx(k)];
+      points.push({
+        pos: p.pos,
+        tang: neg(p.tang),
+        right: neg(p.right),
+        s: (L - p.s) % L,
+        curv: -p.curv,
+      });
+    }
+
+    const landmarks: LandmarkMeta[] = this.meta.landmarks.map((lm) => {
+      if (lm.trackIdx === undefined) return { ...lm };
+      const j = lm.trackIdx % n;
+      return {
+        ...lm,
+        trackIdx: j === 0 ? 0 : n - j,
+        trackS: lm.trackS === undefined ? undefined : (L - lm.trackS) % L,
+      };
+    });
+
+    return new TrackSpline({
+      ...this.meta,
+      name: `${this.meta.name} (reverse)`,
+      points,
+      landmarks,
+    });
+  }
+
+  /**
    * Project a world position onto the closed track centerline.
    * Uses a local search window around `hintIndex` when provided, falling back to full scan.
    */

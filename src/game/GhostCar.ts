@@ -26,7 +26,13 @@ export class GhostCar {
 
   private readonly holoMats: THREE.ShaderMaterial[] = [];
 
-  constructor(sourceCarRoot: THREE.Group, private readonly track: TrackSpline) {
+  /** Best laps are kept per direction: a lap driven the other way is a different line. */
+  private readonly storedBests = new Map<string, { samples: GhostSample[]; duration: number | null }>();
+  private trackKey = 'forward';
+  private track: TrackSpline;
+
+  constructor(sourceCarRoot: THREE.Group, track: TrackSpline) {
+    this.track = track;
     this.root = sourceCarRoot.clone(true) as THREE.Group;
     this.root.userData.isGhostCar = true;
     this.applyGhostMaterial(this.root);
@@ -248,6 +254,20 @@ export class GhostCar {
     const s0 = this.track.distances[i];
     const s1 = this.track.distances[next];
     return s1 >= s0 ? s1 - s0 : totalLen - s0 + s1;
+  }
+
+  /** Switch the ghost to another direction of the circuit: pace line rebuilt, its own best lap restored. */
+  setTrack(track: TrackSpline, key: string): void {
+    if (track === this.track && key === this.trackKey) return;
+    this.storedBests.set(this.trackKey, { samples: this.bestSamples, duration: this.bestDuration });
+    const stored = this.storedBests.get(key);
+    this.bestSamples = stored?.samples ?? [];
+    this.bestDuration = stored?.duration ?? null;
+    this.trackKey = key;
+    this.track = track;
+    this.recording = [];
+    this.buildTargetPaceSamples();
+    if (this.mode === 'best' && this.bestSamples.length <= 10) this.mode = 'pace';
   }
 
   cycleMode(): GhostMode {
