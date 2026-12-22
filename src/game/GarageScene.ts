@@ -9,11 +9,11 @@ const FOCUS_HOLD_SEC = 4;
 
 /** Camera spot for each sticker place: angle around the car (0 = behind it), height and distance. */
 const FOCUS: Record<StickerSlot, { angle: number; height: number; radius: number }> = {
-  doors: { angle: Math.PI * 0.55, height: 1.3, radius: 5 },
-  hood: { angle: Math.PI * 0.94, height: 2.9, radius: 4.8 },
-  roof: { angle: Math.PI * 0.06, height: 3.9, radius: 4.6 },
+  doors: { angle: Math.PI * 0.55, height: 1.5, radius: 6.2 },
+  hood: { angle: Math.PI * 0.94, height: 3.6, radius: 5.8 },
+  roof: { angle: Math.PI * 0.06, height: 4.7, radius: 5.4 },
 };
-const CIRCLE = { height: 1.7, radius: 6 };
+const CIRCLE = { height: 2, radius: 7.6 };
 
 /** The garage: its own small studio, so the city's night, snow and fog never change how the car looks here. */
 export class GarageScene {
@@ -31,14 +31,14 @@ export class GarageScene {
   constructor(private readonly renderer: THREE.WebGLRenderer) {
     const pmrem = new THREE.PMREMGenerator(renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.75;
+    this.scene.environmentIntensity = 0.42;
     pmrem.dispose();
     this.scene.background = new THREE.Color('#1a1d2b');
     this.scene.fog = new THREE.Fog('#1a1d2b', 9, 22);
 
     const floor = new THREE.Mesh(
       new THREE.CircleGeometry(24, 48),
-      new THREE.MeshStandardMaterial({ color: '#3a3f52', roughness: 0.55, metalness: 0.1 })
+      new THREE.MeshStandardMaterial({ color: '#1d2030', roughness: 0.8, metalness: 0 })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
@@ -49,7 +49,7 @@ export class GarageScene {
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.01;
 
-    const key = new THREE.DirectionalLight('#fff1dc', 2.2);
+    const key = new THREE.DirectionalLight('#fff1dc', 1.5);
     key.position.set(3.5, 6, -3);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
@@ -58,7 +58,7 @@ export class GarageScene {
     key.shadow.camera.far = 14;
     key.shadow.bias = -0.0008;
     key.shadow.normalBias = 0.02;
-    const rim = new THREE.DirectionalLight('#8fb4ff', 1.1);
+    const rim = new THREE.DirectionalLight('#8fb4ff', 0.6);
     rim.position.set(-4, 3, 4);
     this.scene.add(floor, ring, key, rim);
   }
@@ -119,7 +119,7 @@ export class GarageScene {
     );
     this.camera.lookAt(0, 0.6, 0);
     // The panel covers the bottom of the screen: show the car in the free area above it.
-    this.camera.setViewOffset(w, h, 0, h * 0.2, w, h);
+    this.camera.setViewOffset(w, h, 0, h * 0.23, w, h);
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.scene, this.camera);
   }

@@ -1975,6 +1975,7 @@ body {
 }
 
 .finish-package {
+  margin-top: 10px;
   min-height: 60px;
   width: 100%;
   margin-bottom: 12px;

@@ -46,12 +46,43 @@ const PAINT_FINISH: Record<PaintFinish, { roughness: number; metalness: number; 
   aurora: { roughness: 0.15, metalness: 0.5, clearcoat: 1, iridescence: 1 },
 };
 
+const auroraUniforms = new WeakMap<THREE.Material, { value: number }>();
+
+/** Northern-lights paint: the colour drifts from green to blue to violet as the panel turns away from the viewer. */
+function auroraUniform(mat: THREE.MeshStandardMaterial): { value: number } {
+  let uniform = auroraUniforms.get(mat);
+  if (uniform) return uniform;
+  uniform = { value: 0 };
+  auroraUniforms.set(mat, uniform);
+  const prevCompile = mat.onBeforeCompile;
+  mat.onBeforeCompile = (shader, renderer) => {
+    prevCompile?.call(mat, shader, renderer);
+    shader.uniforms.uAurora = uniform;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uAurora;')
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (uAurora > 0.0) {
+          float turn = 1.0 - clamp(abs(dot(normal, normalize(vViewPosition))), 0.0, 1.0);
+          vec3 shifted = mix(vec3(0.03, 0.72, 0.38), vec3(0.02, 0.22, 0.85), smoothstep(0.08, 0.42, turn));
+          shifted = mix(shifted, vec3(0.42, 0.04, 0.8), smoothstep(0.4, 0.75, turn));
+          diffuseColor.rgb = mix(diffuseColor.rgb, shifted, uAurora);
+        }`
+      );
+  };
+  const prevKey = mat.customProgramCacheKey.bind(mat);
+  mat.customProgramCacheKey = () => `${prevKey()}|aurora`;
+  return uniform;
+}
+
 /** Paint the car body: colour plus surface finish. */
 export function applyCarPaint(mat: THREE.MeshStandardMaterial, paint: CarPaint): void {
   const f = PAINT_FINISH[paint.finish];
   mat.color.set(paint.hex);
   mat.roughness = f.roughness;
   mat.metalness = f.metalness;
+  auroraUniform(mat).value = paint.finish === 'aurora' ? 1 : 0;
   if ((mat as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
     const phys = mat as THREE.MeshPhysicalMaterial;
     phys.clearcoat = f.clearcoat;
