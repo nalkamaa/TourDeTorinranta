@@ -127,6 +127,7 @@ function makeCallbacks(): WheelActionCallbacks & Record<string, ReturnType<typeo
     onCycleGhost: vi.fn(),
     onResetCar: vi.fn(),
     onExitToMenu: vi.fn(),
+    onHorn: vi.fn(),
   };
 }
 
@@ -212,14 +213,52 @@ describe('InputController: native XInput mapping', () => {
     expect(ic.poll(NO_KEYS, RACING).throttle).toBeCloseTo(gas(128 / 255), 10);
   });
 
-  it('maps B / RB to handbrake', () => {
+  it('maps B to handbrake', () => {
     const { ic, es } = wheelWithBridge();
     es.emit(xinput({ buttons: XINPUT_B }));
     expect(ic.poll(NO_KEYS, RACING).handbrake).toBe(true);
-    es.emit(xinput({ buttons: XINPUT_RB }));
-    expect(ic.poll(NO_KEYS, RACING).handbrake).toBe(true);
     es.emit(xinput({ buttons: 0 }));
     expect(ic.poll(NO_KEYS, RACING).handbrake).toBe(false);
+  });
+
+  it('RB sounds the horn once per press and is not a handbrake', () => {
+    const { ic, es, cb } = wheelWithBridge();
+    es.emit(xinput({ buttons: XINPUT_RB }));
+    expect(ic.poll(NO_KEYS, RACING).handbrake).toBe(false);
+    ic.poll(NO_KEYS, RACING);
+    expect(cb.onHorn).toHaveBeenCalledTimes(1);
+    es.emit(xinput({ buttons: 0 }));
+    ic.poll(NO_KEYS, RACING);
+    es.emit(xinput({ buttons: XINPUT_RB }));
+    ic.poll(NO_KEYS, RACING);
+    expect(cb.onHorn).toHaveBeenCalledTimes(2);
+  });
+
+  it('the horn stays quiet on the start menu and in photo mode', () => {
+    const { ic, es, cb } = wheelWithBridge();
+    es.emit(xinput({ buttons: XINPUT_RB }));
+    ic.poll(NO_KEYS, { racePhase: 'menu', inPhotoMode: false });
+    es.emit(xinput({ buttons: 0 }));
+    ic.poll(NO_KEYS, RACING);
+    es.emit(xinput({ buttons: XINPUT_RB }));
+    ic.poll(NO_KEYS, { ...RACING, inPhotoMode: true });
+    expect(cb.onHorn).not.toHaveBeenCalled();
+  });
+
+  it('in the garage only Back does anything', () => {
+    const { ic, es, cb } = wheelWithBridge();
+    const GARAGE: InputPollContext = { racePhase: 'garage', inPhotoMode: false };
+    for (const buttons of [XINPUT_START, XINPUT_A, XINPUT_X, XINPUT_Y, XINPUT_LB, XINPUT_RB, XINPUT_DPAD_RIGHT]) {
+      es.emit(xinput({ buttons }));
+      ic.poll(NO_KEYS, GARAGE);
+      es.emit(xinput({ buttons: 0 }));
+      ic.poll(NO_KEYS, GARAGE);
+    }
+    for (const fn of Object.values(cb)) expect(fn).not.toHaveBeenCalled();
+    es.emit(xinput({ buttons: XINPUT_BACK }));
+    ic.poll(NO_KEYS, GARAGE);
+    ic.poll(NO_KEYS, GARAGE);
+    expect(cb.onExitToMenu).toHaveBeenCalledTimes(1);
   });
 
   it('fires button actions once per press (edge-triggered)', () => {

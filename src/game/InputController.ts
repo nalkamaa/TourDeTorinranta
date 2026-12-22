@@ -45,11 +45,18 @@ export interface WheelActionCallbacks {
   onResetCar: () => void;
   /** Back button: leave to the start menu (tap outside a race, hold while racing). */
   onExitToMenu: () => void;
+  /** RB: sound the garage horn. */
+  onHorn: () => void;
 }
 
 export interface InputPollContext {
-  racePhase: 'menu' | 'countdown' | 'racing' | 'podium' | 'finished' | 'ceremony';
+  racePhase: 'menu' | 'countdown' | 'racing' | 'podium' | 'finished' | 'ceremony' | 'garage';
   inPhotoMode: boolean;
+}
+
+/** The horn works while driving (countdown, race or drift, podium drive), not in menus or photo mode. */
+export function canHonk(ctx: InputPollContext): boolean {
+  return !ctx.inPhotoMode && (ctx.racePhase === 'countdown' || ctx.racePhase === 'racing' || ctx.racePhase === 'podium');
 }
 
 interface NativeXInputSnapshot {
@@ -149,6 +156,7 @@ export class InputController {
   private prevModeBtn = false;
   private prevGhostBtn = false;
   private prevResetBtn = false;
+  private prevHornBtn = false;
   private backHeldSince = 0;
   private backHoldHandled = true;
   private suppressHandbrakeUntilARelease = false;
@@ -268,6 +276,7 @@ export class InputController {
     this.prevModeBtn = false;
     this.prevGhostBtn = false;
     this.prevResetBtn = false;
+    this.prevHornBtn = false;
     this.suppressHandbrakeUntilARelease = false;
   }
 
@@ -382,24 +391,31 @@ export class InputController {
     this.prevStartBtn = btns.start;
     this.prevABtn = btns.a;
 
-    // Y: Cycle Camera
-    if (btns.y && !this.prevCamBtn && !ctx.inPhotoMode) {
+    // Y: Cycle Camera (the garage has its own view: only Back works there)
+    const inGarage = ctx.racePhase === 'garage';
+    if (btns.y && !inGarage && !this.prevCamBtn && !ctx.inPhotoMode) {
       this.callbacks.onCycleCamera();
     }
     this.prevCamBtn = btns.y;
 
     // X or Manettino dial (D-Pad Left / Right): Cycle Handling Mode
     const modePressed = Boolean(btns.x || btns.dpadLeft || btns.dpadRight);
-    if (modePressed && !this.prevModeBtn && !ctx.inPhotoMode) {
+    if (modePressed && !inGarage && !this.prevModeBtn && !ctx.inPhotoMode) {
       this.callbacks.onToggleHandling();
     }
     this.prevModeBtn = modePressed;
 
     // LB: Cycle Ghost Mode
-    if (btns.lb && !this.prevGhostBtn) {
+    if (btns.lb && !inGarage && !this.prevGhostBtn) {
       this.callbacks.onCycleGhost();
     }
     this.prevGhostBtn = btns.lb;
+
+    // RB: Horn (only while out driving)
+    if (btns.rb && !this.prevHornBtn && canHonk(ctx)) {
+      this.callbacks.onHorn();
+    }
+    this.prevHornBtn = btns.rb;
 
     // Back: Reset Car to Track
     if (btns.back && !this.prevResetBtn) {
@@ -429,8 +445,8 @@ export class InputController {
       throttle *= 1 - brake;
     }
 
-    // Handbrake / Drift: A (after release from menu), B, or Right Paddle RB
-    const handbrake = Boolean((!this.suppressHandbrakeUntilARelease && btns.a) || btns.b || btns.rb);
+    // Handbrake / Drift: A (after release from menu) or B
+    const handbrake = Boolean((!this.suppressHandbrakeUntilARelease && btns.a) || btns.b);
 
     this.lastSteer = steer;
     this.lastThrottle = throttle;

@@ -18,6 +18,7 @@ export interface DriftHudCallbacks {
   onSelectKind: (kind: DriftSessionKind) => void;
   onRetry: () => void;
   onMenu: () => void;
+  onOpenGarage: () => void;
 }
 
 const GRADE_LABEL: Record<ZoneGrade, string> = { perfect: 'PERFECT', great: 'GREAT', good: 'GOOD', miss: 'MISSED' };
@@ -143,6 +144,7 @@ export class DriftHUD {
       <div class="hud-panel start-card drift-results-card">
         <div class="start-badge">Oulu Drift Academy • Harbour Pad</div>
         <div id="drift-results-body"></div>
+        <button type="button" class="btn-primary finish-package hidden" id="drift-package"></button>
         <div class="start-actions drift-results-actions">
           <button class="btn-primary" id="drift-retry">Try Again ↵</button>
           <button class="hud-btn drift-menu-btn" id="drift-menu">Back to Menu</button>
@@ -151,6 +153,7 @@ export class DriftHUD {
     `;
     root.appendChild(this.resultsEl);
     this.resultsBodyEl = this.resultsEl.querySelector('#drift-results-body')!;
+    this.resultsEl.querySelector('#drift-package')!.addEventListener('click', () => this.callbacks.onOpenGarage());
     this.resultsEl.querySelector('#drift-retry')!.addEventListener('click', () => {
       this.hideResults();
       this.callbacks.onRetry();
@@ -181,7 +184,7 @@ export class DriftHUD {
       <div class="drift-section-best mono" id="drift-section-best"></div>
       <div class="drift-badges" id="drift-section-badges"></div>
       <div class="drift-howto">
-        <b>How to drift:</b> build speed, tap <kbd>Space</kbd> (wheel: <kbd>A</kbd>/<kbd>B</kbd>/<kbd>RB</kbd>) while turning in,
+        <b>How to drift:</b> build speed, tap <kbd>Space</kbd> (wheel: <kbd>A</kbd>/<kbd>B</kbd>) while turning in,
         then keep the gas on. More gas = more angle, steer into the corner to tighten the line, lift or brake to straighten.
         Points flow while you slide; chain slides for a ×5 combo, swing the rear past glowing posts for CLIP bonuses.
       </div>
@@ -554,6 +557,13 @@ export class DriftHUD {
       <p class="start-desc drift-results-next">${challenge ? next : ''} ${tip}</p>
     `;
     this.resultsEl.classList.remove('hidden');
+  }
+
+  /** Offer the packages just won on the results screen (0 hides the button). */
+  setFinishPackages(count: number): void {
+    const el = this.resultsEl.querySelector<HTMLElement>('#drift-package')!;
+    el.textContent = count > 1 ? `🎁 Avaa paketti (${count})` : '🎁 Avaa paketti';
+    el.classList.toggle('hidden', count < 1);
   }
 
   hideResults(): void {

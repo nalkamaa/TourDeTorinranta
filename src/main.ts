@@ -38,7 +38,29 @@ import {
   selectKidsLevel,
   serializeKidsProgress,
 } from './game/KidsCup';
-import { ControllerStatus, ControllerType, InputController } from './game/InputController';
+import {
+  FACTORY_PAINTS,
+  FinishedRun,
+  GARAGE_STORAGE_KEY,
+  GarageState,
+  PRIZES,
+  applyPrize,
+  awardPackages,
+  freshGarage,
+  getPaint,
+  openPackage,
+  packagesFor,
+  parseGarage,
+  seedFromKidsCup,
+  selectHorn,
+  selectPaint,
+  selectSticker,
+  serializeGarage,
+} from './game/Garage';
+import { GarageHUD } from './game/GarageHUD';
+import { GarageScene } from './game/GarageScene';
+import { CarStickers } from './game/CarStickers';
+import { ControllerStatus, ControllerType, InputController, canHonk } from './game/InputController';
 import { CarInput, EASY_TOP_SPEED_MS, HandlingMode, PorschePhysics } from './game/PorschePhysics';
 import { LandmarkMeta, LapTracker, TrackSpline, UpcomingCorner } from './game/TrackSpline';
 import { VisualFX } from './game/VisualFX';
@@ -171,6 +193,11 @@ interface OuluDebugAPI {
   setDriftAutopilot: (enabled: boolean) => boolean;
   /** QA: shorten the running drift challenge clock (seconds left). */
   setDriftTimeLeft: (seconds: number) => number | null;
+  // My Garage
+  getGarage: () => GarageState;
+  setGarage: (state: Partial<GarageState> | null) => GarageState;
+  openGarage: () => boolean;
+  closeGarage: () => void;
 }
 
 interface OuluDriftState {
@@ -287,6 +314,23 @@ function saveWeather(w: Weather): void {
   }
 }
 
+function loadGarage(): GarageState {
+  try {
+    return parseGarage(localStorage.getItem(GARAGE_STORAGE_KEY));
+  } catch {
+    return freshGarage();
+  }
+}
+
+
+function saveGarage(s: GarageState): void {
+  try {
+    localStorage.setItem(GARAGE_STORAGE_KEY, serializeGarage(s));
+  } catch {
+    // Storage blocked: prizes last for this session only.
+  }
+}
+
 const GAME_MODE_STORAGE_KEY = 'oulu_game_mode';
 
 function loadSavedGameMode(): GameMode {
@@ -377,7 +421,7 @@ async function bootstrap(): Promise<void> {
   let ghost: GhostCar;
   let visualFX: VisualFX;
 
-  let racePhase: 'menu' | 'countdown' | 'racing' | 'podium' | 'finished' | 'ceremony' = 'menu';
+  let racePhase: 'menu' | 'countdown' | 'racing' | 'podium' | 'finished' | 'ceremony' | 'garage' = 'menu';
   let countdownTimer = 0;
 
   // Deterministic PhotoCam lock & injected driving controls set via window.__OULU_DEBUG__
@@ -398,6 +442,10 @@ async function bootstrap(): Promise<void> {
 
   // Kids Cup career: five levels in Easy (Kids) mode, progress kept in localStorage.
   let kidsProgress = loadKidsProgress();
+  /** My Garage: prizes found, unopened packages and the look of the player's car. */
+  let garage = loadGarage();
+  let stickers: CarStickers;
+  let garageScene: GarageScene | null = null;
   /** Kids Cup level of the race on track (null in free races / practice). */
   let raceKidsLevel: KidsLevel | null = null;
   let lastKidsFinish: KidsFinishInfo | null = null;
@@ -490,6 +538,7 @@ async function bootstrap(): Promise<void> {
       if (!physics) return;
       exitToMenu();
     },
+    onHorn: () => audio.playHorn(garage.horn),
   });
 
   /** R / Back / Reset button: put the car back on the course; drift zones are not graded across a reset. */
@@ -547,9 +596,8 @@ async function bootstrap(): Promise<void> {
     },
     onToggleAudio: () => audio.toggleMute(),
     onSelectPaint: (hex) => {
-      currentPaintHex = hex;
-      sceneManager.setPaintColor(hex);
-      applyOpponentPaints();
+      const paint = FACTORY_PAINTS.find((p) => p.hex === hex);
+      if (paint) updateGarage(selectPaint(garage, paint.id));
     },
     onSelectRaceField: (count) => {
       raceFieldSize = FIELD_CHOICES.includes(count) ? count : 5;
@@ -569,7 +617,81 @@ async function bootstrap(): Promise<void> {
     },
     onCeremonyContinue: () => endCeremony(),
     onSelectGameMode: (mode) => setGameMode(mode),
+    onOpenGarage: () => {
+      openGarage();
+    },
   });
+
+  const garageHud = new GarageHUD(hudRoot, {
+    onPaint: (id) => updateGarage(selectPaint(garage, id)),
+    onSticker: (slot, id) => {
+      updateGarage(selectSticker(garage, slot, id));
+      garageScene?.focus(slot);
+    },
+    onHorn: (id) => {
+      updateGarage(selectHorn(garage, id));
+      audio.playHorn(garage.horn);
+    },
+    onSlot: (slot) => garageScene?.focus(slot),
+    onOpenPackage: () => {
+      const { state, prize } = openPackage(garage, Math.random());
+      if (prize) {
+        updateGarage(state);
+        audio.playPrizeChime();
+      }
+      return prize;
+    },
+    onApplyPrize: (id) => {
+      updateGarage(applyPrize(garage, id));
+      const kind = PRIZES.find((p) => p.id === id)?.kind;
+      if (kind === 'sticker') garageScene?.focus('hood');
+      if (kind === 'horn') audio.playHorn(garage.horn);
+    },
+    onExit: () => {
+      exitToMenu();
+    },
+  });
+
+  /** Take the car to the garage (from the start or finish screen). Leaving goes through exitToMenu. */
+  function openGarage(): boolean {
+    if (!physics || (racePhase !== 'menu' && racePhase !== 'finished')) return false;
+    audio.init();
+    debugPhotoCam = null;
+    if (cameraRig.photoMode) {
+      cameraRig.photoMode = false;
+      hud.setPhotoMode(false);
+    }
+    audio.setEngineOff(true);
+    audio.update(900, 0, 1, 0, 0, false);
+    audio.updateOpponents([], null);
+    driftHud.hideResults();
+    hud.hideModal();
+    hudRoot.classList.add('garage-active');
+    // The night scene lights the car through its materials: switch that off while indoors.
+    nightLights?.setEnabled(false);
+    garageScene ??= new GarageScene(sceneManager.renderer);
+    garageScene.enter(carRig);
+    racePhase = 'garage';
+    garageHud.show(garage);
+    return true;
+  }
+
+  /** Hand out the packages for a run driven to the end; returns how many now wait to be opened (0 if it earned none). */
+  function grantPackages(run: FinishedRun): number {
+    const earned = packagesFor(run);
+    if (earned === 0) return 0;
+    updateGarage(awardPackages(garage, earned));
+    return garage.packages;
+  }
+
+  function leaveGarage(): void {
+    if (racePhase !== 'garage') return;
+    garageScene?.exit();
+    garageHud.hide();
+    hudRoot.classList.remove('garage-active');
+    audio.setEngineOff(false);
+    applyConditions();
+  }
 
   /** Switch golden hour / night, persist it and refresh the start screen. */
   function applyTimeOfDay(tod: TimeOfDay): TimeOfDay {
@@ -603,6 +725,21 @@ async function bootstrap(): Promise<void> {
     for (const p of [physics, streetPhysics, driftPhysics]) if (p) p.surfaceGrip = grip;
     for (const op of opponents) op.physics.surfaceGrip = grip;
     hud.setConditions(sceneTod, sceneWeather, lv ? lv.level : null);
+  }
+
+  /** Store the garage and dress the player's car. Only call once the rivals and ghost have been cloned from it. */
+  function updateGarage(next: GarageState): void {
+    garage = next;
+    saveGarage(garage);
+    const paint = getPaint(garage.paint);
+    currentPaintHex = paint.hex;
+    sceneManager.setPaint(paint);
+    hud.setActivePaint(paint.hex);
+    stickers.set(garage.stickers);
+    nightLights?.patchScene(carRig.root);
+    hud.setGaragePackages(garage.packages);
+    if (racePhase === 'garage') garageHud.update(garage);
+    applyOpponentPaints();
   }
 
   function syncCarRigFromPhysics(): void {
@@ -828,6 +965,7 @@ async function bootstrap(): Promise<void> {
   function endDriftSession(): void {
     if (!driftScorer) return;
     const scorer = driftScorer;
+    const wasRunning = racePhase === 'racing';
     racePhase = 'finished';
     hud.setDriftRunning(false);
     driftHud.setVisible(false);
@@ -842,6 +980,11 @@ async function bootstrap(): Promise<void> {
     saveDriftProgress(driftProgress);
     driftHud.setProgress(driftProgress, scorer.level);
     driftHud.showResults(scorer, result);
+    const waiting =
+      wasRunning && scorer.kind === 'challenge'
+        ? grantPackages({ kind: 'drift', score: Math.round(scorer.total), stars: scorer.stars })
+        : 0;
+    driftHud.setFinishPackages(waiting);
     if ((result.newBest && scorer.total > 0) || result.newBadges.includes('three-stars')) audio.playFanfare();
   }
 
@@ -852,6 +995,7 @@ async function bootstrap(): Promise<void> {
    */
   function exitToMenu(): boolean {
     if (!physics || (racePhase === 'menu' && !cameraRig.photoMode)) return false;
+    leaveGarage();
     if (ceremony?.active) stopCeremony();
     endPodiumDrive();
     if (cameraRig.photoMode) {
@@ -996,6 +1140,7 @@ async function bootstrap(): Promise<void> {
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
       e.preventDefault();
     }
+    if (racePhase === 'garage' && e.code !== 'Escape' && e.code !== 'KeyM') return;
     keys.add(e.code);
 
     if (
@@ -1020,6 +1165,8 @@ async function bootstrap(): Promise<void> {
       hud.setGhostLabel(ghost.getLabel());
     } else if (e.code === 'KeyH') {
       hud.toggleHudHidden();
+    } else if (e.code === 'KeyF') {
+      if (!e.repeat && canHonk({ racePhase, inPhotoMode: cameraRig.photoMode })) audio.playHorn(garage.horn);
     } else if (e.code === 'KeyR' && physics && racePhase === 'racing' && !cameraRig.photoMode) {
       resetCarToTrack();
     } else if (e.code === 'Escape' && physics) {
@@ -1062,6 +1209,9 @@ async function bootstrap(): Promise<void> {
     onMenu: () => {
       exitToMenu();
     },
+    onOpenGarage: () => {
+      openGarage();
+    },
   });
   hud.mountDriftSection(driftHud.section);
   const driftBot = new DriftAutopilot(driftTrack, driftPhysics);
@@ -1084,10 +1234,11 @@ async function bootstrap(): Promise<void> {
       throttle: 0,
     };
   });
-  applyOpponentPaints();
   visualFX = new VisualFX(sceneManager.scene, carRig.root);
   ghost = new GhostCar(carRig.root, track);
   sceneManager.scene.add(ghost.root);
+  stickers = new CarStickers(carRig);
+  updateGarage(seedFromKidsCup(garage, kidsProgress));
 
   hud.initMinimap(track.meta);
   hud.setGhostLabel(ghost.getLabel());
@@ -1436,6 +1587,15 @@ async function bootstrap(): Promise<void> {
       return playerAutopilot !== null;
     },
 
+    getGarage: () => garage,
+    setGarage: (state) => {
+      updateGarage(parseGarage(JSON.stringify({ ...(state ? garage : freshGarage()), ...state })));
+      return garage;
+    },
+    openGarage: () => openGarage(),
+    closeGarage: () => {
+      if (racePhase === 'garage') exitToMenu();
+    },
     getKidsCup: () => kidsProgress,
 
     setKidsCup: (progress: Partial<KidsCupProgress> | null) => {
@@ -1752,6 +1912,7 @@ async function bootstrap(): Promise<void> {
     previewGrid();
     if (standings && finish) {
       hud.showRaceFinishModal(standings, lapTracker.bestLap, lapTracker.totalLaps, finish);
+      hud.setFinishPackages(garage.packages);
     } else {
       hud.setReady();
       hud.hideModal();
@@ -1921,6 +2082,12 @@ async function bootstrap(): Promise<void> {
   }
 
   function tick(dt: number, now: number, render: boolean): void {
+    if (racePhase === 'garage') {
+      inputController.poll(keys, { racePhase, inPhotoMode: false });
+      // Back on the wheel may just have left the garage.
+      if (render && racePhase === 'garage') garageScene?.render(dt);
+      return;
+    }
     if (racePhase === 'ceremony' && ceremony) {
       tickCeremony(dt, now, render);
       return;
@@ -2013,6 +2180,7 @@ async function bootstrap(): Promise<void> {
       if (director) {
         director.markFinished('player');
         const standings = director.getStandings();
+        grantPackages({ kind: 'race', position: director.getPlayerPosition(), rivals: activeOpponents.length });
         if (raceKidsLevel && physics.handlingMode === 'easy') {
           const outcome = recordKidsResult(kidsProgress, raceKidsLevel.level, director.getPlayerPosition());
           kidsProgress = outcome.progress;
@@ -2024,8 +2192,11 @@ async function bootstrap(): Promise<void> {
         }
         if (racePhase === 'finished') {
           hud.showRaceFinishModal(standings, lapTracker.bestLap, lapTracker.totalLaps, lastKidsFinish);
+          hud.setFinishPackages(garage.packages);
         }
       } else {
+        grantPackages({ kind: 'race', position: 1, rivals: 0 });
+        hud.setFinishPackages(garage.packages);
         hud.showFinishModal(lapTracker.bestLap, lapTracker.totalLaps);
       }
     }

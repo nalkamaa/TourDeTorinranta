@@ -29,6 +29,7 @@ export interface HudCallbacks {
   onSelectKidsLevel: (level: number) => KidsCupProgress;
   onCeremonyContinue: () => void;
   onSelectGameMode: (mode: GameMode) => GameMode;
+  onOpenGarage: () => void;
 }
 
 /** Street Circuit (races, Kids Cup) or the Drift Academy practice pad. */
@@ -239,7 +240,7 @@ export class HUD {
 
       <div class="hud-bottom-left hud-panel">
         <div class="controls-kb" id="controls-kb">
-          <div><kbd>W</kbd>/<kbd>↑</kbd> Throttle &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> Brake &nbsp; <kbd>A</kbd><kbd>D</kbd> Steer &nbsp; <kbd>Space</kbd> Drift</div>
+          <div><kbd>W</kbd>/<kbd>↑</kbd> Throttle &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> Brake &nbsp; <kbd>A</kbd><kbd>D</kbd> Steer &nbsp; <kbd>Space</kbd> Drift &nbsp; <kbd>F</kbd> Horn</div>
           <div><kbd>V</kbd> Mode &nbsp; <kbd>C</kbd> Cam &nbsp; <kbd>P</kbd> Photo &nbsp; <kbd>G</kbd> Ghost &nbsp; <kbd>R</kbd> Reset &nbsp; <kbd>Esc</kbd> Menu &nbsp; <kbd>M</kbd> Sound &nbsp; <kbd>H</kbd> HUD</div>
         </div>
         <div class="controls-wheel hidden" id="controls-wheel">
@@ -261,7 +262,7 @@ export class HUD {
               <div class="wheel-pedal-track"><div class="wheel-pedal-fill brk" id="wheel-brake-fill"></div></div>
             </div>
           </div>
-          <div><kbd>Wheel</kbd> Steer &nbsp; <kbd>R-Pedal</kbd> Gas &nbsp; <kbd>L-Pedal</kbd> Brake &nbsp; <kbd>A</kbd>/<kbd>B</kbd>/<kbd>RB</kbd> Drift</div>
+          <div><kbd>Wheel</kbd> Steer &nbsp; <kbd>R-Pedal</kbd> Gas &nbsp; <kbd>L-Pedal</kbd> Brake &nbsp; <kbd>A</kbd>/<kbd>B</kbd> Drift &nbsp; <kbd>RB</kbd> Horn</div>
           <div><kbd>Manettino</kbd>/<kbd>X</kbd> Mode &nbsp; <kbd>Y</kbd> Cam &nbsp; <kbd>LB</kbd> Ghost &nbsp; <kbd>Back</kbd> Reset (hold: Menu)</div>
         </div>
       </div>
@@ -299,6 +300,10 @@ export class HUD {
             Race the golden 1:00.00 Ghost down Rantakatu past Toripolliisi and Kauppahalli with Oulu Theatre
             reflecting over the estuary, climb Pokkitörmä past Oulu Cathedral, and thread past City Hall back to Torinranta.
           </p>
+          <button type="button" class="btn-primary finish-package hidden" id="btn-finish-package"></button>
+          <button type="button" class="garage-entry" id="btn-garage">
+            <span>Oma autotalli</span><span class="garage-entry-count mono hidden" id="garage-count"></span>
+          </button>
           <div class="route-stats">
             <div class="stat-tile">
               <div class="stat-label">Circuit Length</div>
@@ -561,10 +566,9 @@ export class HUD {
       const btn = document.createElement('button');
       btn.className = 'color-dot' + (idx === 0 ? ' active' : '');
       btn.style.background = p.hex;
+      btn.dataset.hex = p.hex;
       btn.title = p.name;
       btn.addEventListener('click', () => {
-        paintWrap.querySelectorAll('.color-dot').forEach((d) => d.classList.remove('active'));
-        btn.classList.add('active');
         this.callbacks.onSelectPaint(p.hex);
       });
       paintWrap.appendChild(btn);
@@ -594,6 +598,9 @@ export class HUD {
     this.ghostBtn.addEventListener('click', () => {
       this.setGhostLabel(this.callbacks.onCycleGhost());
     });
+    for (const id of ['#btn-garage', '#btn-finish-package']) {
+      root.querySelector(id)!.addEventListener('click', () => this.callbacks.onOpenGarage());
+    }
     root.querySelector('#btn-reset')!.addEventListener('click', () => this.callbacks.onResetCar());
     root.querySelector('#btn-menu')!.addEventListener('click', (e) => {
       (e.currentTarget as HTMLElement).blur(); // keep Enter / Space for starting the next run
@@ -719,9 +726,24 @@ export class HUD {
 
   /** Back to the start screen (e.g. from the Drift Academy results). */
   showStartMenu(): void {
+    this.setFinishPackages(0);
     this.modalIsRestart = false;
     this.setGameMode(this.gameMode);
     this.modalEl.classList.remove('hidden');
+  }
+
+  /** Unopened packages on the start screen's garage button. */
+  setGaragePackages(count: number): void {
+    const el = document.querySelector<HTMLElement>('#garage-count')!;
+    el.textContent = `🎁 ${count}`;
+    el.classList.toggle('hidden', count < 1);
+  }
+
+  /** Offer the packages just won on the finish screen (0 hides the button). */
+  setFinishPackages(count: number): void {
+    const el = document.querySelector<HTMLElement>('#btn-finish-package')!;
+    el.textContent = count > 1 ? `🎁 Avaa paketti (${count})` : '🎁 Avaa paketti';
+    el.classList.toggle('hidden', count < 1);
   }
 
   private refreshStartLabel(): void {
@@ -853,6 +875,13 @@ export class HUD {
 
   setAudioMuted(muted: boolean): void {
     this.audioBtn.textContent = muted ? 'Sound: Off' : 'Sound: On';
+  }
+
+  /** Mark the factory colour in use (none when the car wears a garage paint). */
+  setActivePaint(hex: string): void {
+    document.querySelectorAll<HTMLElement>('#paint-dots .color-dot').forEach((d) => {
+      d.classList.toggle('active', d.dataset.hex === hex);
+    });
   }
 
   setSunSliderDeg(deg: number): void {
