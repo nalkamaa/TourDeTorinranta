@@ -654,8 +654,13 @@ async function bootstrap(): Promise<void> {
 
   /** Take the car to the garage (from the start or finish screen). Leaving goes through exitToMenu. */
   function openGarage(): boolean {
-    if (!physics || (racePhase !== 'menu' && racePhase !== 'finished') || cameraRig.photoMode) return false;
+    if (!physics || (racePhase !== 'menu' && racePhase !== 'finished')) return false;
     audio.init();
+    debugPhotoCam = null;
+    if (cameraRig.photoMode) {
+      cameraRig.photoMode = false;
+      hud.setPhotoMode(false);
+    }
     audio.setEngineOff(true);
     audio.update(900, 0, 1, 0, 0, false);
     audio.updateOpponents([], null);

@@ -43,7 +43,7 @@ function colorDistance(a: string, b: string): number {
 
 /** Pick `count` opponent colours that all differ clearly from the player's paint. */
 export function pickOpponentPaints(playerHex: string, count: number): PaintOption[] {
-  const picks = OPPONENT_PAINTS.filter((p) => colorDistance(p.hex, playerHex) > 0.18);
+  const picks = OPPONENT_PAINTS.filter((p) => colorDistance(p.hex, playerHex) > 0.3);
   return picks.slice(0, count);
 }
 

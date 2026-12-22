@@ -15,6 +15,32 @@ const FOCUS: Record<StickerSlot, { angle: number; height: number; radius: number
 };
 const CIRCLE = { height: 2, radius: 7.6 };
 
+/**
+ * Give the car's own lamps a fixed look: outdoors they differ between day and night (beam on or off,
+ * brighter lenses, brake lights). Returns a function that puts everything back.
+ */
+export function setStudioLamps(rig: CarRig): () => void {
+  const undo: Array<() => void> = [];
+  rig.bodyGroup.traverse((o) => {
+    if ((o as THREE.SpotLight).isSpotLight) {
+      const was = o.visible;
+      o.visible = false;
+      undo.push(() => (o.visible = was));
+    }
+    const mat = (o as THREE.Mesh).isMesh ? (o as THREE.Mesh).material : null;
+    for (const m of Array.isArray(mat) ? mat : mat ? [mat] : []) {
+      const glow = m.name === 'Mat_Taillight' ? 1.55 : m.name === 'Mat_HeadlightDRL' || m.name === 'Mat_Headlight' ? 2.6 : null;
+      if (glow === null) continue;
+      const std = m as THREE.MeshStandardMaterial;
+      const was = std.emissiveIntensity;
+      std.emissiveIntensity = glow;
+      undo.push(() => (std.emissiveIntensity = was));
+    }
+  });
+  // Last change first, in case two meshes share a material.
+  return () => undo.reverse().forEach((f) => f());
+}
+
 /** The garage: its own small studio, so the city's night, snow and fog never change how the car looks here. */
 export class GarageScene {
   private readonly scene = new THREE.Scene();
@@ -22,6 +48,7 @@ export class GarageScene {
   private rig: CarRig | null = null;
   private home: THREE.Object3D | null = null;
   private savedExposure = 1;
+  private restoreLamps: (() => void) | null = null;
   private angle = Math.PI * 0.75;
   private height = CIRCLE.height;
   private radius = CIRCLE.radius;
@@ -70,6 +97,7 @@ export class GarageScene {
     this.home = rig.root.parent;
     this.savedExposure = this.renderer.toneMappingExposure;
     this.renderer.toneMappingExposure = 1.04;
+    this.restoreLamps = setStudioLamps(rig);
     this.scene.add(rig.root);
     rig.root.position.set(0, 0, 0);
     rig.root.rotation.set(0, 0, 0);
@@ -82,6 +110,8 @@ export class GarageScene {
   exit(): void {
     if (!this.rig) return;
     this.home?.add(this.rig.root);
+    this.restoreLamps?.();
+    this.restoreLamps = null;
     this.renderer.toneMappingExposure = this.savedExposure;
     this.rig = null;
     this.home = null;

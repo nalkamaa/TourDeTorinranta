@@ -34,6 +34,11 @@ describe('OpponentCars: colours', () => {
       expect(picks).toHaveLength(OPPONENT_ROSTER.length);
       expect(picks.map((p) => p.hex)).not.toContain(player.hex);
       expect(new Set(picks.map((p) => p.hex)).size).toBe(picks.length);
+      const own = new THREE.Color(player.hex);
+      for (const p of picks) {
+        const c = new THREE.Color(p.hex);
+        expect(Math.hypot(c.r - own.r, c.g - own.g, c.b - own.b), `${player.name} vs ${p.name}`).toBeGreaterThan(0.3);
+      }
     }
   });
 
