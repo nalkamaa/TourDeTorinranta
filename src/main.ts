@@ -38,7 +38,8 @@ import {
   selectKidsLevel,
   serializeKidsProgress,
 } from './game/KidsCup';
-import { ControllerStatus, ControllerType, InputController } from './game/InputController';
+import { GARAGE_STORAGE_KEY, GarageState, freshGarage, parseGarage, serializeGarage } from './game/Garage';
+import { ControllerStatus, ControllerType, InputController, canHonk } from './game/InputController';
 import { CarInput, EASY_TOP_SPEED_MS, HandlingMode, PorschePhysics } from './game/PorschePhysics';
 import { LandmarkMeta, LapTracker, TrackSpline, UpcomingCorner } from './game/TrackSpline';
 import { VisualFX } from './game/VisualFX';
@@ -287,6 +288,15 @@ function saveWeather(w: Weather): void {
   }
 }
 
+function loadGarage(): GarageState {
+  try {
+    return parseGarage(localStorage.getItem(GARAGE_STORAGE_KEY));
+  } catch {
+    return freshGarage();
+  }
+}
+
+
 const GAME_MODE_STORAGE_KEY = 'oulu_game_mode';
 
 function loadSavedGameMode(): GameMode {
@@ -398,6 +408,8 @@ async function bootstrap(): Promise<void> {
 
   // Kids Cup career: five levels in Easy (Kids) mode, progress kept in localStorage.
   let kidsProgress = loadKidsProgress();
+  /** My Garage: prizes found, unopened packages and the look of the player's car. */
+  let garage = loadGarage();
   /** Kids Cup level of the race on track (null in free races / practice). */
   let raceKidsLevel: KidsLevel | null = null;
   let lastKidsFinish: KidsFinishInfo | null = null;
@@ -490,6 +502,7 @@ async function bootstrap(): Promise<void> {
       if (!physics) return;
       exitToMenu();
     },
+    onHorn: () => audio.playHorn(garage.horn),
   });
 
   /** R / Back / Reset button: put the car back on the course; drift zones are not graded across a reset. */
@@ -1020,6 +1033,8 @@ async function bootstrap(): Promise<void> {
       hud.setGhostLabel(ghost.getLabel());
     } else if (e.code === 'KeyH') {
       hud.toggleHudHidden();
+    } else if (e.code === 'KeyF') {
+      if (!e.repeat && canHonk({ racePhase, inPhotoMode: cameraRig.photoMode })) audio.playHorn(garage.horn);
     } else if (e.code === 'KeyR' && physics && racePhase === 'racing' && !cameraRig.photoMode) {
       resetCarToTrack();
     } else if (e.code === 'Escape' && physics) {

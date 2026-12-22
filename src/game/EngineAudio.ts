@@ -1,3 +1,4 @@
+import { PlayingHorn, playHorn } from './HornSounds';
 import { OpponentEngineVoices, OpponentSoundSource, SoundListener } from './OpponentAudio';
 
 interface SampleZoneConfig {
@@ -139,6 +140,7 @@ export class EngineAudio {
 
   // Tire screech & wind rush
   private noiseBuffer: AudioBuffer | null = null;
+  private horn: PlayingHorn | null = null;
   private screechGain: GainNode | null = null;
   private screechFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
@@ -680,6 +682,13 @@ export class EngineAudio {
       src.start(t0);
       src.stop(t0 + 8.6);
     }
+  }
+
+  /** Sound a garage horn (null: none chosen yet). A new toot cuts off the previous one. */
+  playHorn(id: string | null): void {
+    if (!id || !this.ctx || !this.compressor) return;
+    this.horn?.stop();
+    this.horn = playHorn(this.ctx, this.compressor, id);
   }
 
   /** Short firework crackle. */

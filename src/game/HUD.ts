@@ -239,7 +239,7 @@ export class HUD {
 
       <div class="hud-bottom-left hud-panel">
         <div class="controls-kb" id="controls-kb">
-          <div><kbd>W</kbd>/<kbd>↑</kbd> Throttle &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> Brake &nbsp; <kbd>A</kbd><kbd>D</kbd> Steer &nbsp; <kbd>Space</kbd> Drift</div>
+          <div><kbd>W</kbd>/<kbd>↑</kbd> Throttle &nbsp; <kbd>S</kbd>/<kbd>↓</kbd> Brake &nbsp; <kbd>A</kbd><kbd>D</kbd> Steer &nbsp; <kbd>Space</kbd> Drift &nbsp; <kbd>F</kbd> Horn</div>
           <div><kbd>V</kbd> Mode &nbsp; <kbd>C</kbd> Cam &nbsp; <kbd>P</kbd> Photo &nbsp; <kbd>G</kbd> Ghost &nbsp; <kbd>R</kbd> Reset &nbsp; <kbd>Esc</kbd> Menu &nbsp; <kbd>M</kbd> Sound &nbsp; <kbd>H</kbd> HUD</div>
         </div>
         <div class="controls-wheel hidden" id="controls-wheel">
@@ -261,7 +261,7 @@ export class HUD {
               <div class="wheel-pedal-track"><div class="wheel-pedal-fill brk" id="wheel-brake-fill"></div></div>
             </div>
           </div>
-          <div><kbd>Wheel</kbd> Steer &nbsp; <kbd>R-Pedal</kbd> Gas &nbsp; <kbd>L-Pedal</kbd> Brake &nbsp; <kbd>A</kbd>/<kbd>B</kbd>/<kbd>RB</kbd> Drift</div>
+          <div><kbd>Wheel</kbd> Steer &nbsp; <kbd>R-Pedal</kbd> Gas &nbsp; <kbd>L-Pedal</kbd> Brake &nbsp; <kbd>A</kbd>/<kbd>B</kbd> Drift &nbsp; <kbd>RB</kbd> Horn</div>
           <div><kbd>Manettino</kbd>/<kbd>X</kbd> Mode &nbsp; <kbd>Y</kbd> Cam &nbsp; <kbd>LB</kbd> Ghost &nbsp; <kbd>Back</kbd> Reset (hold: Menu)</div>
         </div>
       </div>

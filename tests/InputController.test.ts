@@ -127,6 +127,7 @@ function makeCallbacks(): WheelActionCallbacks & Record<string, ReturnType<typeo
     onCycleGhost: vi.fn(),
     onResetCar: vi.fn(),
     onExitToMenu: vi.fn(),
+    onHorn: vi.fn(),
   };
 }
 
@@ -212,14 +213,36 @@ describe('InputController: native XInput mapping', () => {
     expect(ic.poll(NO_KEYS, RACING).throttle).toBeCloseTo(gas(128 / 255), 10);
   });
 
-  it('maps B / RB to handbrake', () => {
+  it('maps B to handbrake', () => {
     const { ic, es } = wheelWithBridge();
     es.emit(xinput({ buttons: XINPUT_B }));
     expect(ic.poll(NO_KEYS, RACING).handbrake).toBe(true);
-    es.emit(xinput({ buttons: XINPUT_RB }));
-    expect(ic.poll(NO_KEYS, RACING).handbrake).toBe(true);
     es.emit(xinput({ buttons: 0 }));
     expect(ic.poll(NO_KEYS, RACING).handbrake).toBe(false);
+  });
+
+  it('RB sounds the horn once per press and is not a handbrake', () => {
+    const { ic, es, cb } = wheelWithBridge();
+    es.emit(xinput({ buttons: XINPUT_RB }));
+    expect(ic.poll(NO_KEYS, RACING).handbrake).toBe(false);
+    ic.poll(NO_KEYS, RACING);
+    expect(cb.onHorn).toHaveBeenCalledTimes(1);
+    es.emit(xinput({ buttons: 0 }));
+    ic.poll(NO_KEYS, RACING);
+    es.emit(xinput({ buttons: XINPUT_RB }));
+    ic.poll(NO_KEYS, RACING);
+    expect(cb.onHorn).toHaveBeenCalledTimes(2);
+  });
+
+  it('the horn stays quiet on the start menu and in photo mode', () => {
+    const { ic, es, cb } = wheelWithBridge();
+    es.emit(xinput({ buttons: XINPUT_RB }));
+    ic.poll(NO_KEYS, { racePhase: 'menu', inPhotoMode: false });
+    es.emit(xinput({ buttons: 0 }));
+    ic.poll(NO_KEYS, RACING);
+    es.emit(xinput({ buttons: XINPUT_RB }));
+    ic.poll(NO_KEYS, { ...RACING, inPhotoMode: true });
+    expect(cb.onHorn).not.toHaveBeenCalled();
   });
 
   it('fires button actions once per press (edge-triggered)', () => {

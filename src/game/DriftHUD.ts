@@ -181,7 +181,7 @@ export class DriftHUD {
       <div class="drift-section-best mono" id="drift-section-best"></div>
       <div class="drift-badges" id="drift-section-badges"></div>
       <div class="drift-howto">
-        <b>How to drift:</b> build speed, tap <kbd>Space</kbd> (wheel: <kbd>A</kbd>/<kbd>B</kbd>/<kbd>RB</kbd>) while turning in,
+        <b>How to drift:</b> build speed, tap <kbd>Space</kbd> (wheel: <kbd>A</kbd>/<kbd>B</kbd>) while turning in,
         then keep the gas on. More gas = more angle, steer into the corner to tighten the line, lift or brake to straighten.
         Points flow while you slide; chain slides for a ×5 combo, swing the rear past glowing posts for CLIP bonuses.
       </div>
