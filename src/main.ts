@@ -48,6 +48,7 @@ import {
   selectPaint,
   serializeGarage,
 } from './game/Garage';
+import { CarStickers } from './game/CarStickers';
 import { ControllerStatus, ControllerType, InputController, canHonk } from './game/InputController';
 import { CarInput, EASY_TOP_SPEED_MS, HandlingMode, PorschePhysics } from './game/PorschePhysics';
 import { LandmarkMeta, LapTracker, TrackSpline, UpcomingCorner } from './game/TrackSpline';
@@ -427,6 +428,7 @@ async function bootstrap(): Promise<void> {
   let kidsProgress = loadKidsProgress();
   /** My Garage: prizes found, unopened packages and the look of the player's car. */
   let garage = loadGarage();
+  let stickers: CarStickers;
   /** Kids Cup level of the race on track (null in free races / practice). */
   let raceKidsLevel: KidsLevel | null = null;
   let lastKidsFinish: KidsFinishInfo | null = null;
@@ -642,6 +644,8 @@ async function bootstrap(): Promise<void> {
     currentPaintHex = paint.hex;
     sceneManager.setPaint(paint);
     hud.setActivePaint(paint.hex);
+    stickers.set(garage.stickers);
+    nightLights?.patchScene(carRig.root);
     applyOpponentPaints();
   }
 
@@ -1129,6 +1133,7 @@ async function bootstrap(): Promise<void> {
   visualFX = new VisualFX(sceneManager.scene, carRig.root);
   ghost = new GhostCar(carRig.root, track);
   sceneManager.scene.add(ghost.root);
+  stickers = new CarStickers(carRig);
   updateGarage(garage);
 
   hud.initMinimap(track.meta);
