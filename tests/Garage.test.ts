@@ -76,5 +76,10 @@ describe('Garage', () => {
     expect(parseGarage(serializeGarage(s))).toEqual(s);
   });
 
+  it('keeps the order prizes were found in, without duplicates', () => {
+    const raw = JSON.stringify({ ...freshGarage(), unlocked: ['duck', 'flames', 'duck', 'nope'] });
+    expect(parseGarage(raw).unlocked).toEqual(['duck', 'flames']);
+  });
+
   it('falls back to Guards Red for an unknown paint', () => expect(getPaint('nope').id).toBe('guards-red'));
 });

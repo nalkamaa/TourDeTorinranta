@@ -101,7 +101,7 @@ export function parseGarage(raw: string | null): GarageState {
   let s = freshGarage();
   if (!data || typeof data !== 'object') return s;
   const saved = data.unlocked;
-  if (Array.isArray(saved)) s.unlocked = PRIZES.map((p) => p.id).filter((id) => saved.includes(id));
+  if (Array.isArray(saved)) s.unlocked = [...new Set(saved)].filter((id) => PRIZES.some((p) => p.id === id));
   if (typeof data.packages === 'number' && Number.isFinite(data.packages)) {
     s = awardPackages(s, Math.max(0, Math.floor(data.packages)));
   }
