@@ -40,14 +40,18 @@ import {
 } from './game/KidsCup';
 import {
   FACTORY_PAINTS,
+  FinishedRun,
   GARAGE_STORAGE_KEY,
   GarageState,
   PRIZES,
   applyPrize,
+  awardPackages,
   freshGarage,
   getPaint,
   openPackage,
+  packagesFor,
   parseGarage,
+  seedFromKidsCup,
   selectHorn,
   selectPaint,
   selectSticker,
@@ -667,6 +671,14 @@ async function bootstrap(): Promise<void> {
     return true;
   }
 
+  /** Hand out the packages for a run driven to the end; returns how many now wait to be opened (0 if it earned none). */
+  function grantPackages(run: FinishedRun): number {
+    const earned = packagesFor(run);
+    if (earned === 0) return 0;
+    updateGarage(awardPackages(garage, earned));
+    return garage.packages;
+  }
+
   function leaveGarage(): void {
     if (racePhase !== 'garage') return;
     garageScene?.exit();
@@ -948,6 +960,7 @@ async function bootstrap(): Promise<void> {
   function endDriftSession(): void {
     if (!driftScorer) return;
     const scorer = driftScorer;
+    const wasRunning = racePhase === 'racing';
     racePhase = 'finished';
     hud.setDriftRunning(false);
     driftHud.setVisible(false);
@@ -962,6 +975,11 @@ async function bootstrap(): Promise<void> {
     saveDriftProgress(driftProgress);
     driftHud.setProgress(driftProgress, scorer.level);
     driftHud.showResults(scorer, result);
+    const waiting =
+      wasRunning && scorer.kind === 'challenge'
+        ? grantPackages({ kind: 'drift', score: Math.round(scorer.total), stars: scorer.stars })
+        : 0;
+    driftHud.setFinishPackages(waiting);
     if ((result.newBest && scorer.total > 0) || result.newBadges.includes('three-stars')) audio.playFanfare();
   }
 
@@ -1215,7 +1233,7 @@ async function bootstrap(): Promise<void> {
   ghost = new GhostCar(carRig.root, track);
   sceneManager.scene.add(ghost.root);
   stickers = new CarStickers(carRig);
-  updateGarage(garage);
+  updateGarage(seedFromKidsCup(garage, kidsProgress));
 
   hud.initMinimap(track.meta);
   hud.setGhostLabel(ghost.getLabel());
@@ -1889,6 +1907,7 @@ async function bootstrap(): Promise<void> {
     previewGrid();
     if (standings && finish) {
       hud.showRaceFinishModal(standings, lapTracker.bestLap, lapTracker.totalLaps, finish);
+      hud.setFinishPackages(garage.packages);
     } else {
       hud.setReady();
       hud.hideModal();
@@ -2156,6 +2175,7 @@ async function bootstrap(): Promise<void> {
       if (director) {
         director.markFinished('player');
         const standings = director.getStandings();
+        grantPackages({ kind: 'race', position: director.getPlayerPosition(), rivals: activeOpponents.length });
         if (raceKidsLevel && physics.handlingMode === 'easy') {
           const outcome = recordKidsResult(kidsProgress, raceKidsLevel.level, director.getPlayerPosition());
           kidsProgress = outcome.progress;
@@ -2167,8 +2187,11 @@ async function bootstrap(): Promise<void> {
         }
         if (racePhase === 'finished') {
           hud.showRaceFinishModal(standings, lapTracker.bestLap, lapTracker.totalLaps, lastKidsFinish);
+          hud.setFinishPackages(garage.packages);
         }
       } else {
+        grantPackages({ kind: 'race', position: 1, rivals: 0 });
+        hud.setFinishPackages(garage.packages);
         hud.showFinishModal(lapTracker.bestLap, lapTracker.totalLaps);
       }
     }
