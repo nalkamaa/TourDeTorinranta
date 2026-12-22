@@ -1,3 +1,4 @@
+import type { CarPaint, PaintFinish } from './Garage';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -35,6 +36,31 @@ export const PORSCHE_PAINTS: PaintOption[] = [
   { name: 'Gentian Blue', hex: '#14387d' },
   { name: 'Racing Yellow', hex: '#f2c118' },
 ];
+
+/** Surface of each paint finish; every value is set each time, so switching back restores the showroom gloss. */
+const PAINT_FINISH: Record<PaintFinish, { roughness: number; metalness: number; clearcoat: number; iridescence: number }> = {
+  gloss: { roughness: 0.13, metalness: 0.26, clearcoat: 1, iridescence: 0 },
+  metallic: { roughness: 0.22, metalness: 0.85, clearcoat: 1, iridescence: 0 },
+  matte: { roughness: 0.75, metalness: 0.1, clearcoat: 0, iridescence: 0 },
+  pearl: { roughness: 0.18, metalness: 0.35, clearcoat: 1, iridescence: 0.4 },
+  aurora: { roughness: 0.15, metalness: 0.5, clearcoat: 1, iridescence: 1 },
+};
+
+/** Paint the car body: colour plus surface finish. */
+export function applyCarPaint(mat: THREE.MeshStandardMaterial, paint: CarPaint): void {
+  const f = PAINT_FINISH[paint.finish];
+  mat.color.set(paint.hex);
+  mat.roughness = f.roughness;
+  mat.metalness = f.metalness;
+  if ((mat as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+    const phys = mat as THREE.MeshPhysicalMaterial;
+    phys.clearcoat = f.clearcoat;
+    phys.iridescence = f.iridescence;
+    phys.iridescenceIOR = 1.8;
+    phys.iridescenceThicknessRange = [180, 520];
+  }
+  mat.needsUpdate = true;
+}
 
 interface PBRMapSet {
   map: THREE.CanvasTexture;
@@ -3198,6 +3224,10 @@ export class GoldenHourScene {
       }
     });
     return found;
+  }
+
+  setPaint(paint: CarPaint): void {
+    if (this.carRig?.paintMat) applyCarPaint(this.carRig.paintMat, paint);
   }
 
   setPaintColor(hex: string): void {

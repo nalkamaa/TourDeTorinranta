@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { FACTORY_PAINTS, PRIZES } from '../src/game/Garage';
 import { CarRig, PORSCHE_PAINTS } from '../src/game/GoldenHourScene';
 import { OPPONENT_PAINTS, OPPONENT_ROSTER, cloneCarRig, pickOpponentPaints, setTaillights } from '../src/game/OpponentCars';
 
@@ -26,12 +27,18 @@ function fakeRig(): CarRig {
 
 describe('OpponentCars: colours', () => {
   it('every opponent gets a distinct colour different from the player paint', () => {
-    for (const player of PORSCHE_PAINTS) {
+    const paints = [...FACTORY_PAINTS, ...PRIZES.filter((p) => p.kind === 'paint')];
+    expect(paints).toHaveLength(12);
+    for (const player of paints) {
       const picks = pickOpponentPaints(player.hex, OPPONENT_ROSTER.length);
       expect(picks).toHaveLength(OPPONENT_ROSTER.length);
       expect(picks.map((p) => p.hex)).not.toContain(player.hex);
       expect(new Set(picks.map((p) => p.hex)).size).toBe(picks.length);
     }
+  });
+
+  it('the garage offers exactly the factory colours for free', () => {
+    expect(FACTORY_PAINTS.map(({ name, hex }) => ({ name, hex }))).toEqual(PORSCHE_PAINTS);
   });
 
   it('has enough factory colours for the full grid whatever the player picks', () => {

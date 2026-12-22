@@ -561,10 +561,9 @@ export class HUD {
       const btn = document.createElement('button');
       btn.className = 'color-dot' + (idx === 0 ? ' active' : '');
       btn.style.background = p.hex;
+      btn.dataset.hex = p.hex;
       btn.title = p.name;
       btn.addEventListener('click', () => {
-        paintWrap.querySelectorAll('.color-dot').forEach((d) => d.classList.remove('active'));
-        btn.classList.add('active');
         this.callbacks.onSelectPaint(p.hex);
       });
       paintWrap.appendChild(btn);
@@ -853,6 +852,13 @@ export class HUD {
 
   setAudioMuted(muted: boolean): void {
     this.audioBtn.textContent = muted ? 'Sound: Off' : 'Sound: On';
+  }
+
+  /** Mark the factory colour in use (none when the car wears a garage paint). */
+  setActivePaint(hex: string): void {
+    document.querySelectorAll<HTMLElement>('#paint-dots .color-dot').forEach((d) => {
+      d.classList.toggle('active', d.dataset.hex === hex);
+    });
   }
 
   setSunSliderDeg(deg: number): void {

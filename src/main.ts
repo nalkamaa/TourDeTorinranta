@@ -38,7 +38,16 @@ import {
   selectKidsLevel,
   serializeKidsProgress,
 } from './game/KidsCup';
-import { GARAGE_STORAGE_KEY, GarageState, freshGarage, parseGarage, serializeGarage } from './game/Garage';
+import {
+  FACTORY_PAINTS,
+  GARAGE_STORAGE_KEY,
+  GarageState,
+  freshGarage,
+  getPaint,
+  parseGarage,
+  selectPaint,
+  serializeGarage,
+} from './game/Garage';
 import { ControllerStatus, ControllerType, InputController, canHonk } from './game/InputController';
 import { CarInput, EASY_TOP_SPEED_MS, HandlingMode, PorschePhysics } from './game/PorschePhysics';
 import { LandmarkMeta, LapTracker, TrackSpline, UpcomingCorner } from './game/TrackSpline';
@@ -296,6 +305,14 @@ function loadGarage(): GarageState {
   }
 }
 
+
+function saveGarage(s: GarageState): void {
+  try {
+    localStorage.setItem(GARAGE_STORAGE_KEY, serializeGarage(s));
+  } catch {
+    // Storage blocked: prizes last for this session only.
+  }
+}
 
 const GAME_MODE_STORAGE_KEY = 'oulu_game_mode';
 
@@ -560,9 +577,8 @@ async function bootstrap(): Promise<void> {
     },
     onToggleAudio: () => audio.toggleMute(),
     onSelectPaint: (hex) => {
-      currentPaintHex = hex;
-      sceneManager.setPaintColor(hex);
-      applyOpponentPaints();
+      const paint = FACTORY_PAINTS.find((p) => p.hex === hex);
+      if (paint) updateGarage(selectPaint(garage, paint.id));
     },
     onSelectRaceField: (count) => {
       raceFieldSize = FIELD_CHOICES.includes(count) ? count : 5;
@@ -616,6 +632,17 @@ async function bootstrap(): Promise<void> {
     for (const p of [physics, streetPhysics, driftPhysics]) if (p) p.surfaceGrip = grip;
     for (const op of opponents) op.physics.surfaceGrip = grip;
     hud.setConditions(sceneTod, sceneWeather, lv ? lv.level : null);
+  }
+
+  /** Store the garage and dress the player's car. Only call once the rivals and ghost have been cloned from it. */
+  function updateGarage(next: GarageState): void {
+    garage = next;
+    saveGarage(garage);
+    const paint = getPaint(garage.paint);
+    currentPaintHex = paint.hex;
+    sceneManager.setPaint(paint);
+    hud.setActivePaint(paint.hex);
+    applyOpponentPaints();
   }
 
   function syncCarRigFromPhysics(): void {
@@ -1099,10 +1126,10 @@ async function bootstrap(): Promise<void> {
       throttle: 0,
     };
   });
-  applyOpponentPaints();
   visualFX = new VisualFX(sceneManager.scene, carRig.root);
   ghost = new GhostCar(carRig.root, track);
   sceneManager.scene.add(ghost.root);
+  updateGarage(garage);
 
   hud.initMinimap(track.meta);
   hud.setGhostLabel(ghost.getLabel());
