@@ -42,12 +42,19 @@ import {
   FACTORY_PAINTS,
   GARAGE_STORAGE_KEY,
   GarageState,
+  PRIZES,
+  applyPrize,
   freshGarage,
   getPaint,
+  openPackage,
   parseGarage,
+  selectHorn,
   selectPaint,
+  selectSticker,
   serializeGarage,
 } from './game/Garage';
+import { GarageHUD } from './game/GarageHUD';
+import { GarageScene } from './game/GarageScene';
 import { CarStickers } from './game/CarStickers';
 import { ControllerStatus, ControllerType, InputController, canHonk } from './game/InputController';
 import { CarInput, EASY_TOP_SPEED_MS, HandlingMode, PorschePhysics } from './game/PorschePhysics';
@@ -182,6 +189,11 @@ interface OuluDebugAPI {
   setDriftAutopilot: (enabled: boolean) => boolean;
   /** QA: shorten the running drift challenge clock (seconds left). */
   setDriftTimeLeft: (seconds: number) => number | null;
+  // My Garage
+  getGarage: () => GarageState;
+  setGarage: (state: Partial<GarageState> | null) => GarageState;
+  openGarage: () => boolean;
+  closeGarage: () => void;
 }
 
 interface OuluDriftState {
@@ -405,7 +417,7 @@ async function bootstrap(): Promise<void> {
   let ghost: GhostCar;
   let visualFX: VisualFX;
 
-  let racePhase: 'menu' | 'countdown' | 'racing' | 'podium' | 'finished' | 'ceremony' = 'menu';
+  let racePhase: 'menu' | 'countdown' | 'racing' | 'podium' | 'finished' | 'ceremony' | 'garage' = 'menu';
   let countdownTimer = 0;
 
   // Deterministic PhotoCam lock & injected driving controls set via window.__OULU_DEBUG__
@@ -429,6 +441,7 @@ async function bootstrap(): Promise<void> {
   /** My Garage: prizes found, unopened packages and the look of the player's car. */
   let garage = loadGarage();
   let stickers: CarStickers;
+  let garageScene: GarageScene | null = null;
   /** Kids Cup level of the race on track (null in free races / practice). */
   let raceKidsLevel: KidsLevel | null = null;
   let lastKidsFinish: KidsFinishInfo | null = null;
@@ -600,7 +613,68 @@ async function bootstrap(): Promise<void> {
     },
     onCeremonyContinue: () => endCeremony(),
     onSelectGameMode: (mode) => setGameMode(mode),
+    onOpenGarage: () => {
+      openGarage();
+    },
   });
+
+  const garageHud = new GarageHUD(hudRoot, {
+    onPaint: (id) => updateGarage(selectPaint(garage, id)),
+    onSticker: (slot, id) => {
+      updateGarage(selectSticker(garage, slot, id));
+      garageScene?.focus(slot);
+    },
+    onHorn: (id) => {
+      updateGarage(selectHorn(garage, id));
+      audio.playHorn(garage.horn);
+    },
+    onSlot: (slot) => garageScene?.focus(slot),
+    onOpenPackage: () => {
+      const { state, prize } = openPackage(garage, Math.random());
+      if (prize) {
+        updateGarage(state);
+        audio.playPrizeChime();
+      }
+      return prize;
+    },
+    onApplyPrize: (id) => {
+      updateGarage(applyPrize(garage, id));
+      const kind = PRIZES.find((p) => p.id === id)?.kind;
+      if (kind === 'sticker') garageScene?.focus('hood');
+      if (kind === 'horn') audio.playHorn(garage.horn);
+    },
+    onExit: () => {
+      exitToMenu();
+    },
+  });
+
+  /** Take the car to the garage (from the start or finish screen). Leaving goes through exitToMenu. */
+  function openGarage(): boolean {
+    if (!physics || (racePhase !== 'menu' && racePhase !== 'finished') || cameraRig.photoMode) return false;
+    audio.init();
+    audio.setEngineOff(true);
+    audio.update(900, 0, 1, 0, 0, false);
+    audio.updateOpponents([], null);
+    driftHud.hideResults();
+    hud.hideModal();
+    hudRoot.classList.add('garage-active');
+    // The night scene lights the car through its materials: switch that off while indoors.
+    nightLights?.setEnabled(false);
+    garageScene ??= new GarageScene(sceneManager.renderer);
+    garageScene.enter(carRig);
+    racePhase = 'garage';
+    garageHud.show(garage);
+    return true;
+  }
+
+  function leaveGarage(): void {
+    if (racePhase !== 'garage') return;
+    garageScene?.exit();
+    garageHud.hide();
+    hudRoot.classList.remove('garage-active');
+    audio.setEngineOff(false);
+    applyConditions();
+  }
 
   /** Switch golden hour / night, persist it and refresh the start screen. */
   function applyTimeOfDay(tod: TimeOfDay): TimeOfDay {
@@ -646,6 +720,8 @@ async function bootstrap(): Promise<void> {
     hud.setActivePaint(paint.hex);
     stickers.set(garage.stickers);
     nightLights?.patchScene(carRig.root);
+    hud.setGaragePackages(garage.packages);
+    if (racePhase === 'garage') garageHud.update(garage);
     applyOpponentPaints();
   }
 
@@ -896,6 +972,7 @@ async function bootstrap(): Promise<void> {
    */
   function exitToMenu(): boolean {
     if (!physics || (racePhase === 'menu' && !cameraRig.photoMode)) return false;
+    leaveGarage();
     if (ceremony?.active) stopCeremony();
     endPodiumDrive();
     if (cameraRig.photoMode) {
@@ -1040,6 +1117,7 @@ async function bootstrap(): Promise<void> {
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
       e.preventDefault();
     }
+    if (racePhase === 'garage' && e.code !== 'Escape' && e.code !== 'KeyM') return;
     keys.add(e.code);
 
     if (
@@ -1107,6 +1185,9 @@ async function bootstrap(): Promise<void> {
     onRetry: () => startRace(),
     onMenu: () => {
       exitToMenu();
+    },
+    onOpenGarage: () => {
+      openGarage();
     },
   });
   hud.mountDriftSection(driftHud.section);
@@ -1483,6 +1564,15 @@ async function bootstrap(): Promise<void> {
       return playerAutopilot !== null;
     },
 
+    getGarage: () => garage,
+    setGarage: (state) => {
+      updateGarage(parseGarage(JSON.stringify({ ...(state ? garage : freshGarage()), ...state })));
+      return garage;
+    },
+    openGarage: () => openGarage(),
+    closeGarage: () => {
+      if (racePhase === 'garage') exitToMenu();
+    },
     getKidsCup: () => kidsProgress,
 
     setKidsCup: (progress: Partial<KidsCupProgress> | null) => {
@@ -1968,6 +2058,12 @@ async function bootstrap(): Promise<void> {
   }
 
   function tick(dt: number, now: number, render: boolean): void {
+    if (racePhase === 'garage') {
+      inputController.poll(keys, { racePhase, inPhotoMode: false });
+      // Back on the wheel may just have left the garage.
+      if (render && racePhase === 'garage') garageScene?.render(dt);
+      return;
+    }
     if (racePhase === 'ceremony' && ceremony) {
       tickCeremony(dt, now, render);
       return;

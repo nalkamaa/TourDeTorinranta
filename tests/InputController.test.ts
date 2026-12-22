@@ -245,6 +245,22 @@ describe('InputController: native XInput mapping', () => {
     expect(cb.onHorn).not.toHaveBeenCalled();
   });
 
+  it('in the garage only Back does anything', () => {
+    const { ic, es, cb } = wheelWithBridge();
+    const GARAGE: InputPollContext = { racePhase: 'garage', inPhotoMode: false };
+    for (const buttons of [XINPUT_START, XINPUT_A, XINPUT_X, XINPUT_Y, XINPUT_LB, XINPUT_RB, XINPUT_DPAD_RIGHT]) {
+      es.emit(xinput({ buttons }));
+      ic.poll(NO_KEYS, GARAGE);
+      es.emit(xinput({ buttons: 0 }));
+      ic.poll(NO_KEYS, GARAGE);
+    }
+    for (const fn of Object.values(cb)) expect(fn).not.toHaveBeenCalled();
+    es.emit(xinput({ buttons: XINPUT_BACK }));
+    ic.poll(NO_KEYS, GARAGE);
+    ic.poll(NO_KEYS, GARAGE);
+    expect(cb.onExitToMenu).toHaveBeenCalledTimes(1);
+  });
+
   it('fires button actions once per press (edge-triggered)', () => {
     const { ic, es, cb } = wheelWithBridge();
     const press = (buttons: number, ctx = RACING) => {

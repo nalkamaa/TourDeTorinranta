@@ -29,6 +29,7 @@ export interface HudCallbacks {
   onSelectKidsLevel: (level: number) => KidsCupProgress;
   onCeremonyContinue: () => void;
   onSelectGameMode: (mode: GameMode) => GameMode;
+  onOpenGarage: () => void;
 }
 
 /** Street Circuit (races, Kids Cup) or the Drift Academy practice pad. */
@@ -299,6 +300,10 @@ export class HUD {
             Race the golden 1:00.00 Ghost down Rantakatu past Toripolliisi and Kauppahalli with Oulu Theatre
             reflecting over the estuary, climb Pokkitörmä past Oulu Cathedral, and thread past City Hall back to Torinranta.
           </p>
+          <button type="button" class="btn-primary finish-package hidden" id="btn-finish-package"></button>
+          <button type="button" class="garage-entry" id="btn-garage">
+            <span>Oma autotalli</span><span class="garage-entry-count mono hidden" id="garage-count"></span>
+          </button>
           <div class="route-stats">
             <div class="stat-tile">
               <div class="stat-label">Circuit Length</div>
@@ -593,6 +598,9 @@ export class HUD {
     this.ghostBtn.addEventListener('click', () => {
       this.setGhostLabel(this.callbacks.onCycleGhost());
     });
+    for (const id of ['#btn-garage', '#btn-finish-package']) {
+      root.querySelector(id)!.addEventListener('click', () => this.callbacks.onOpenGarage());
+    }
     root.querySelector('#btn-reset')!.addEventListener('click', () => this.callbacks.onResetCar());
     root.querySelector('#btn-menu')!.addEventListener('click', (e) => {
       (e.currentTarget as HTMLElement).blur(); // keep Enter / Space for starting the next run
@@ -718,9 +726,24 @@ export class HUD {
 
   /** Back to the start screen (e.g. from the Drift Academy results). */
   showStartMenu(): void {
+    this.setFinishPackages(0);
     this.modalIsRestart = false;
     this.setGameMode(this.gameMode);
     this.modalEl.classList.remove('hidden');
+  }
+
+  /** Unopened packages on the start screen's garage button. */
+  setGaragePackages(count: number): void {
+    const el = document.querySelector<HTMLElement>('#garage-count')!;
+    el.textContent = `🎁 ${count}`;
+    el.classList.toggle('hidden', count < 1);
+  }
+
+  /** Offer the packages just won on the finish screen (0 hides the button). */
+  setFinishPackages(count: number): void {
+    const el = document.querySelector<HTMLElement>('#btn-finish-package')!;
+    el.textContent = count > 1 ? `🎁 Avaa paketti (${count})` : '🎁 Avaa paketti';
+    el.classList.toggle('hidden', count < 1);
   }
 
   private refreshStartLabel(): void {

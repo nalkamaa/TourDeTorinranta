@@ -50,7 +50,7 @@ export interface WheelActionCallbacks {
 }
 
 export interface InputPollContext {
-  racePhase: 'menu' | 'countdown' | 'racing' | 'podium' | 'finished' | 'ceremony';
+  racePhase: 'menu' | 'countdown' | 'racing' | 'podium' | 'finished' | 'ceremony' | 'garage';
   inPhotoMode: boolean;
 }
 
@@ -391,21 +391,22 @@ export class InputController {
     this.prevStartBtn = btns.start;
     this.prevABtn = btns.a;
 
-    // Y: Cycle Camera
-    if (btns.y && !this.prevCamBtn && !ctx.inPhotoMode) {
+    // Y: Cycle Camera (the garage has its own view: only Back works there)
+    const inGarage = ctx.racePhase === 'garage';
+    if (btns.y && !inGarage && !this.prevCamBtn && !ctx.inPhotoMode) {
       this.callbacks.onCycleCamera();
     }
     this.prevCamBtn = btns.y;
 
     // X or Manettino dial (D-Pad Left / Right): Cycle Handling Mode
     const modePressed = Boolean(btns.x || btns.dpadLeft || btns.dpadRight);
-    if (modePressed && !this.prevModeBtn && !ctx.inPhotoMode) {
+    if (modePressed && !inGarage && !this.prevModeBtn && !ctx.inPhotoMode) {
       this.callbacks.onToggleHandling();
     }
     this.prevModeBtn = modePressed;
 
     // LB: Cycle Ghost Mode
-    if (btns.lb && !this.prevGhostBtn) {
+    if (btns.lb && !inGarage && !this.prevGhostBtn) {
       this.callbacks.onCycleGhost();
     }
     this.prevGhostBtn = btns.lb;

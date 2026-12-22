@@ -141,6 +141,8 @@ export class EngineAudio {
   // Tire screech & wind rush
   private noiseBuffer: AudioBuffer | null = null;
   private horn: PlayingHorn | null = null;
+  private engineLevel: GainNode | null = null;
+  private engineOff = false;
   private screechGain: GainNode | null = null;
   private screechFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
@@ -217,7 +219,10 @@ export class EngineAudio {
     this.sampleMasterGain.gain.value = 0.0; // fades in once WAV buffers are decoded
 
     this.ignitionCutGain.connect(this.sampleMasterGain);
-    this.sampleMasterGain.connect(this.compressor);
+    this.engineLevel = this.ctx.createGain();
+    this.engineLevel.gain.value = this.engineOff ? 0 : 1;
+    this.sampleMasterGain.connect(this.engineLevel);
+    this.engineLevel.connect(this.compressor);
 
     // On-throttle sample tone chain: boxer low-shelf -> metallic mid snarl -> throttle lowpass -> warm saturation
     this.onBus = this.ctx.createGain();
@@ -682,6 +687,31 @@ export class EngineAudio {
       src.start(t0);
       src.stop(t0 + 8.6);
     }
+  }
+
+  /** Switch the player's engine sound off (in the garage) and back on. */
+  setEngineOff(off: boolean): void {
+    this.engineOff = off;
+    if (this.engineLevel && this.ctx) this.engineLevel.gain.setTargetAtTime(off ? 0 : 1, this.ctx.currentTime, 0.08);
+  }
+
+  /** Rising sparkle for a surprise package. */
+  playPrizeChime(): void {
+    if (!this.ctx || !this.compressor) return;
+    const t0 = this.ctx.currentTime + 1.15; // as the prize pops out
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => {
+      const osc = this.ctx!.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.value = f;
+      const g = this.ctx!.createGain();
+      const t = t0 + i * 0.08;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.28, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+      osc.connect(g).connect(this.compressor!);
+      osc.start(t);
+      osc.stop(t + 0.55);
+    });
   }
 
   /** Sound a garage horn (null: none chosen yet). A new toot cuts off the previous one. */
