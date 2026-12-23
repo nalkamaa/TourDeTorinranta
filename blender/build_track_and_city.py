@@ -705,6 +705,8 @@ def build_track(frames, total_len, col_track):
             (rail_in, curb_h + 0.76),
             (rail_mid, curb_h + 0.86),
             (rail_in, curb_h + 0.96),
+            # Capping strip: catches the light, and the snow in winter.
+            (sign * (barrier_offset + 0.19), curb_h + 0.965),
         ]
         if sign < 0:
             rail_prof.reverse()

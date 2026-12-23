@@ -19,6 +19,8 @@ export const SnowKind = {
   Foliage: 3,
   /** Paint on the road (lines, kerbs, chequers): patchy, mostly swept by tyres. */
   Marking: 4,
+  /** Rails and other folds that catch drifting snow. */
+  Ledge: 5,
 } as const;
 export type SnowKind = (typeof SnowKind)[keyof typeof SnowKind];
 
@@ -53,6 +55,7 @@ export function snowKindForMaterial(name: string): SnowKind | null {
   if (GROUND.has(name)) return SnowKind.Ground;
   if (MARKING.has(name)) return SnowKind.Marking;
   if (name === 'Mat_AutumnFoliage' || name === 'Mat_AutumnFoliageGold') return SnowKind.Foliage;
+  if (name === 'Mat_BarrierRail') return SnowKind.Ledge;
   return SnowKind.Generic;
 }
 
@@ -134,6 +137,10 @@ float snowCoverage(vec3 wp, vec3 wn, vec2 uv0) {
   return smoothstep(-0.15, 0.55, up) * smoothstep(0.28, 0.62, n * 0.55 + nFine * 0.6);
 #elif SNOW_KIND == 4
   return smoothstep(0.6, 0.9, up) * smoothstep(0.42, 0.72, n + nFine * 0.25) * 0.85;
+#elif SNOW_KIND == 5
+  // Blown snow packs into the fold of the rail, thinner in places.
+  up = max(up, normalize(cross(dFdx(wp), dFdy(wp))).y);
+  return smoothstep(0.32, 0.5, up) * smoothstep(0.22, 0.42, n + nFine * 0.18);
 #else
   // Rounded-off normals hide flat tops such as the barrier rail, so look at the real face as well.
   up = max(up, normalize(cross(dFdx(wp), dFdy(wp))).y);

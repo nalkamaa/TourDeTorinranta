@@ -433,8 +433,10 @@ def build_shell():
     s.cut(lambda p: np.maximum(np.abs(bend(p) - 0.773) - 0.033, p[:, 1] + 2.03), TAIL_BLACK, where=tail_zone)
 
     # Lower rear bumper, outlets, front intakes, bonnet nostrils.
-    low = lambda p: p[:, 2] - (0.300 + 0.10 * sstep(0.50, 0.80, p[:, 0]) - 0.02 * sstep(0.0, 0.3, p[:, 0]))  # noqa: E731
+    low = lambda p: p[:, 2] - (0.300 + 0.10 * sstep(0.50, 0.80, p[:, 0]) - 0.02 * sstep(0.0, 0.3, p[:, 0]) + 0.098 * (1.0 - sstep(0.165, 0.205, p[:, 0])))  # noqa: E731
     s.cut(lambda p: np.maximum(low(p), p[:, 1] + 1.45), LOWER, where=lambda c: c[:, 1] < -1.4)
+    # Open the corners under the bumper: from behind you should see the tyres standing on the road.
+    s.cut(lambda p: np.maximum(np.maximum(p[:, 2] - 0.335, 0.625 - p[:, 0]), p[:, 1] + 1.52), LOWER, where=lambda c: (c[:, 1] < -1.4) & (c[:, 0] > 0.5) & (c[:, 2] < 0.45), only=(LOWER,), drop=True)
     slot = [(0.60, 0.470), (0.785, 0.480), (0.80, 0.560), (0.66, 0.545)]
     s.cut(lambda p: poly_sdf(slot, p[:, 0], p[:, 2], 0.012), VENT, where=lambda c: (c[:, 1] < -1.8))
     mouth = [(-0.3, 0.185), (0.40, 0.185), (0.455, 0.355), (0.40, 0.392), (-0.3, 0.392)]
@@ -622,11 +624,11 @@ def build_fittings(mats):
     for x in (-0.60, -0.42, -0.255, 0.255, 0.42, 0.60):
         y0 = surface_y(abs(x), 0.285, True)
         k.grid([[(x + o, y0 + 0.20, 0.125), (x + o, y0 - 0.02, 0.150), (x + o, y0 - 0.020, 0.21), (x + o, y0 + 0.01, 0.285), (x + o, y0 + 0.20, 0.285)] for o in (-0.005, 0.005)], MATTE, closed=True, cap=True)
-    ye = surface_y(0.09, 0.285, True)
-    k.box((0, ye + 0.02, 0.245), (0.40, 0.07, 0.135), MATTE)
+    ye = surface_y(0.09, 0.335, True)
+    k.box((0, ye + 0.035, 0.320), (0.34, 0.07, 0.125), MATTE)
     for sg in (-1, 1):
         x = sg * 0.066
-        ring = lambda r, y: [(x + r * math.cos(a), y, 0.245 + r * math.sin(a)) for a in np.linspace(0, math.tau, 24, endpoint=False)]  # noqa: E731
+        ring = lambda r, y: [(x + r * math.cos(a), y, 0.322 + r * math.sin(a)) for a in np.linspace(0, math.tau, 24, endpoint=False)]  # noqa: E731
         k.grid([ring(0.050, ye + 0.02), ring(0.053, ye - 0.045), ring(0.0545, ye - 0.062), ring(0.051, ye - 0.066), ring(0.046, ye - 0.060)], CHROME, closed=True)
         k.grid([ring(0.046, ye - 0.060), ring(0.044, ye + 0.03), ring(0.004, ye + 0.031)], MATTE, closed=True)
     yp = surface_y(0.0, 0.50, True) - 0.012
