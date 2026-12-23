@@ -151,6 +151,10 @@ export class GarageScene {
     // The panel covers the bottom of the screen: show the car in the free area above it.
     this.camera.setViewOffset(w, h, 0, h * 0.23, w, h);
     this.renderer.setRenderTarget(null);
+    // The street pipeline tone-maps by itself; here the renderer does it.
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.04;
     this.renderer.render(this.scene, this.camera);
+    this.renderer.toneMapping = THREE.NoToneMapping;
   }
 }

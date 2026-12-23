@@ -1234,6 +1234,7 @@ async function bootstrap(): Promise<void> {
       throttle: 0,
     };
   });
+  sceneManager.sharpCars.push(carRig.root, ...opponents.map((op) => op.rig.root));
   visualFX = new VisualFX(sceneManager.scene, carRig.root);
   ghost = new GhostCar(carRig.root, track);
   sceneManager.scene.add(ghost.root);
