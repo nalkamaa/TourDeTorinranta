@@ -207,7 +207,7 @@ const ROAD_GLSL = /* glsl */ `
   }
 
   // Cracked stretches.
-  float crackZone = smoothstep(0.50, 0.68, sFbm(vSurfW.xz * 0.055 + 9.0));
+  float crackZone = smoothstep(0.55, 0.78, sFbm(vSurfW.xz * 0.055 + 9.0)) * 0.7;
   if (crackZone > 0.0) {
     vec3 ck = texture2D(uCracked, vSurfW.xz / 4.1).rgb;
     float ckMean = 0.105;

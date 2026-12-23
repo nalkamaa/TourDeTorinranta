@@ -1099,6 +1099,8 @@ export class GoldenHourScene {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
         mesh.receiveShadow = true;
+        // The road shader draws the tyre marks along the real racing line instead.
+        mesh.visible = !obj.name.startsWith('Track_BrakingSkids');
         mesh.castShadow =
           obj.name.includes('Gantry') ||
           obj.name.includes('Barrier') ||
