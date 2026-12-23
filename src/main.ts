@@ -1197,7 +1197,7 @@ async function bootstrap(): Promise<void> {
   driftPhysics.setHandlingMode(savedMode);
   carRig = await sceneManager.loadWorldAndCar(track.meta);
   driftScene = new DriftArenaScene(driftTrack, driftLayout, {
-    asphalt: sceneManager.findMaterial('Mat_Asphalt'),
+    asphalt: sceneManager.createArenaAsphalt(),
     barrier: sceneManager.findMaterial('Mat_BarrierConcrete'),
     seawall: sceneManager.findMaterial('Mat_Seawall'),
     ground: sceneManager.findMaterial('Mat_CobblePlaza'),
@@ -1217,6 +1217,7 @@ async function bootstrap(): Promise<void> {
   const driftBot = new DriftAutopilot(driftTrack, driftPhysics);
   racingLine = buildRacingLine(forwardTrack);
   reverseRacingLine = buildRacingLine(reverseTrack);
+  sceneManager.setRacingLine(racingLine, forwardTrack.curvatures);
   opponents = OPPONENT_ROSTER.map((profile) => {
     const oppPhysics = new PorschePhysics(track);
     oppPhysics.setHandlingMode(savedMode);

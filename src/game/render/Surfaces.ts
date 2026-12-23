@@ -276,7 +276,7 @@ export function applyRoadSurface(mat: THREE.MeshStandardMaterial, lib: SurfaceLi
   applySurface(mat, lib.get('asphalt'), {
     world: 1.7,
     angle: 0.4,
-    color: '#5b5a59',
+    color: '#7a7774',
     normal: 0.75,
     roughness: 0.92,
     macro: 0.16,

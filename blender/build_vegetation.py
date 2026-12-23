@@ -207,10 +207,10 @@ def build_twig(kind, bare, rng):
 
     if kind == "birch":
         greens = [srgb("#7d8f2f"), srgb("#93a03a"), srgb("#5f7d2b"), srgb("#a8a53a"), srgb("#6f8a32"), srgb("#c0a035")]
-        n_main, leaf_len, leaf_w = 5, 0.060, 0.046
+        n_main, leaf_len, leaf_w = 6, 0.036, 0.029
     else:
         greens = [srgb("#4e6b26"), srgb("#5d7a2c"), srgb("#426021"), srgb("#6e8431"), srgb("#80893a")]
-        n_main, leaf_len, leaf_w = 4, 0.082, 0.074
+        n_main, leaf_len, leaf_w = 5, 0.048, 0.044
 
     twigs = []
     for m in range(n_main):
@@ -220,13 +220,13 @@ def build_twig(kind, bare, rng):
             ln = rng.uniform(0.80, 0.96)
             pts = [Vector((x0 + sweep * (1 - (1 - t) ** 2.2), 0.49 - ln * t, rng.uniform(-0.05, 0.05) + 0.10 * math.sin(m * 2.1) * t)) for t in np.linspace(0, 1, 9)]
         else:
-            ang = (m / (n_main - 1) - 0.5) * 1.25 + rng.uniform(-0.1, 0.1)
+            ang = (m / (n_main - 1) - 0.5) * 0.98 + rng.uniform(-0.1, 0.1)
             ln = rng.uniform(0.74, 0.90)
             pts = [Vector((math.sin(ang) * ln * t, -0.48 + math.cos(ang) * ln * t - 0.10 * t * t * abs(ang), rng.uniform(-0.04, 0.04) + 0.08 * math.sin(m * 1.9) * t)) for t in np.linspace(0, 1, 9)]
         twigs.append((pts, 0.0065))
         for k in range(1, 8):
             for sg in (-1, 1):
-                if rng.random() < 0.25:
+                if rng.random() < 0.12:
                     continue
                 a = pts[k]
                 d = (pts[k + 1] - pts[k - 1]).normalized() if k < 8 else (pts[k] - pts[k - 1]).normalized()
@@ -255,11 +255,11 @@ def build_twig(kind, bare, rng):
 
     for pts, r in twigs:
         for i in range(1, len(pts)):
-            for _ in range(3 if kind == "birch" else 2):
+            for _ in range(6 if kind == "birch" else 6):
                 a = pts[i].lerp(pts[i - 1], rng.random())
                 d = (pts[i] - pts[i - 1]).normalized()
                 v = (d * 0.6 + Vector((rng.uniform(-1, 1), rng.uniform(-0.9, 0.5), rng.uniform(-0.5, 0.5)))).normalized()
-                stalk = a + v * leaf_len * 0.28
+                stalk = a + v * leaf_len * 0.45
                 cm.stick(a, stalk, 0.0014, 0.0012, greens[0])
                 nrm = (Vector((rng.uniform(-0.75, 0.75), rng.uniform(-0.5, 0.75), 1.0))).normalized()
                 k = rng.uniform(0.75, 1.15)

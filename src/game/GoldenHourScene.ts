@@ -1,12 +1,15 @@
 import type { CarPaint, PaintFinish } from './Garage';
 import * as THREE from 'three';
+import { SurfaceLibrary, applySurface, makeRaceLineTexture } from './render/Surfaces';
+import { Vegetation } from './render/Vegetation';
+import { WorldMaterials } from './render/WorldMaterials';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { PropInstanceMeta, TrackMeta } from './TrackSpline';
 import { taillightIntensity } from './CarLights';
 import { createSkyDome, createSkyUniforms, loadSkyMap, SkyUniforms } from './render/EveningSky';
 import { PostPipeline } from './render/PostPipeline';
 import { Water } from './render/Water';
-import { Snowfall, SnowUniforms, createSnowUniforms, patchWorldForSnow } from './WinterScene';
+import { SnowKind, Snowfall, SnowUniforms, createSnowUniforms, patchMaterialForSnow, patchWorldForSnow } from './WinterScene';
 
 export interface CarRig {
   root: THREE.Group;
@@ -143,6 +146,8 @@ export class GoldenHourScene {
   private lastRenderMs = 0;
 
   private carRig: CarRig | null = null;
+  private vegetation: Vegetation | null = null;
+  private world: WorldMaterials | null = null;
   private readonly windowEmissiveMats: Array<{ mat: THREE.MeshStandardMaterial; baseIntensity: number }> = [];
   private lampGlowMat: THREE.MeshStandardMaterial | null = null;
   private readonly brakeRotorMats: THREE.MeshStandardMaterial[] = [];
@@ -264,7 +269,7 @@ export class GoldenHourScene {
       THREE.MathUtils.lerp(0.075, 0.120, dayFrac)
     );
     this.hemiLight.intensity = THREE.MathUtils.lerp(0.66, 1.08, dayFrac);
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.74, 1.02, dayFrac);
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(1.15, 1.6, dayFrac);
 
     // Modulate warm interior window lights (refined & tasteful, never neon orange or white blowout)
     const duskBoost = THREE.MathUtils.lerp(1.25, 0.12, dayFrac);
@@ -273,6 +278,13 @@ export class GoldenHourScene {
     }
     if (this.lampGlowMat) {
       this.lampGlowMat.emissiveIntensity = THREE.MathUtils.lerp(2.8, 0.45, dayFrac);
+    }
+
+    const facade = this.world?.facade;
+    if (facade) {
+      facade.uLit.value = this.nightMode ? 0.42 : THREE.MathUtils.lerp(0.36, 0.2, dayFrac);
+      facade.uLitGain.value = this.nightMode ? 0.62 : THREE.MathUtils.lerp(0.75, 0.55, dayFrac);
+      facade.uRoomDay.value = this.nightMode ? 0.03 : THREE.MathUtils.lerp(0.25, 0.8, dayFrac);
     }
 
     this.applyTimeOfDayOverrides();
@@ -486,568 +498,6 @@ export class GoldenHourScene {
     return this.wrapTex(outC, false, repeatX, repeatY);
   }
 
-  // 3.1 Mat_Asphalt: Coarse Nordic granite asphalt with micro-sparkle facets & golden-hour grazing sheen
-  private createAsphaltPBR(): PBRMapSet {
-    const size = 1024;
-    const rng = makeRng(101);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    // Rich realistic Nordic charcoal-granite base (not pitch-black in shadow, catches sunset sheen)
-    a.fillStyle = '#33373f';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#7e7e7e';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#a4a4a4'; // ~0.64 satin-matte granite base
-    r.fillRect(0, 0, size, size);
-
-    // Subtle organic tonal aggregate clouds
-    this.overlayNoise(a, size, 0.11, 1.0);
-    this.overlayNoise(a, size, 0.08, 0.5);
-    this.overlayNoise(h, size, 0.24, 0.5);
-    this.overlayNoise(h, size, 0.20, 1.0);
-    this.overlayNoise(r, size, 0.14, 1.0);
-    this.overlayNoise(r, size, 0.10, 0.5);
-
-    // Organic tire-polished wheel tracks (gradual satin transition ~0.46 vs ~0.66 shoulder, never plastic rails)
-    const laneBands = [0.24, 0.35, 0.65, 0.76];
-    for (const u of laneBands) {
-      const cx = u * size;
-      const w = size * 0.14;
-      const gAlb = a.createLinearGradient(cx - w, 0, cx + w, 0);
-      gAlb.addColorStop(0, 'rgba(20, 22, 26, 0)');
-      gAlb.addColorStop(0.5, 'rgba(20, 22, 26, 0.14)');
-      gAlb.addColorStop(1, 'rgba(20, 22, 26, 0)');
-      a.fillStyle = gAlb;
-      a.fillRect(cx - w, 0, w * 2, size);
-
-      const gRgh = r.createLinearGradient(cx - w, 0, cx + w, 0);
-      gRgh.addColorStop(0, 'rgba(116, 116, 116, 0)');
-      gRgh.addColorStop(0.5, 'rgba(116, 116, 116, 0.55)');
-      gRgh.addColorStop(1, 'rgba(116, 116, 116, 0)');
-      r.fillStyle = gRgh;
-      r.fillRect(cx - w, 0, w * 2, size);
-    }
-
-    // Fine dense Nordic granite aggregate chips & polished micro-quartz facets (crisp up close & golden grazing sheen!)
-    for (let i = 0; i < 28000; i++) {
-      const x = rng() * size;
-      const y = rng() * size;
-      const rad = 0.8 + rng() * 1.1;
-      const pick = rng();
-      if (pick < 0.22) {
-        // Fine polished quartz/mica mineral glint
-        a.fillStyle = 'rgba(138, 134, 130, 0.34)';
-        h.fillStyle = 'rgba(176, 176, 176, 0.32)';
-        r.fillStyle = 'rgba(76, 76, 76, 0.50)'; // micro-specular sparkle facet!
-      } else if (pick < 0.64) {
-        // Fine dark basalt stone chip
-        a.fillStyle = 'rgba(24, 26, 32, 0.42)';
-        h.fillStyle = 'rgba(92, 92, 92, 0.30)';
-        r.fillStyle = 'rgba(155, 155, 155, 0.32)';
-      } else {
-        // Nordic warm grey-pink feldspar chip
-        a.fillStyle = 'rgba(96, 90, 86, 0.32)';
-        h.fillStyle = 'rgba(156, 156, 156, 0.28)';
-        r.fillStyle = 'rgba(122, 122, 122, 0.32)';
-      }
-      a.fillRect(x, y, rad, rad);
-      h.fillRect(x, y, rad, rad);
-      r.fillRect(x, y, rad, rad);
-    }
-
-    return {
-      map: this.wrapTex(cAlb, true, 1, 1),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 0.95, 1, 1),
-      roughnessMap: this.wrapTex(cRgh, false, 1, 1),
-    };
-  }
-
-  // 3.2 Architectural City Facade PBR Atlases (1024x1024: Albedo + Normal + Roughness + Emissive)
-  private createFacadePBR(
-    baseHex: string,
-    trimHex: string,
-    plinthHex: string,
-    seed: number,
-    isModernGlass: boolean
-  ): PBRMapSet {
-    const size = 1024;
-    const rng = makeRng(seed * 4099 + 17);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-    const [cEm, e] = this.makeCanvas(size);
-
-    e.fillStyle = '#000000';
-    e.fillRect(0, 0, size, size);
-
-    if (isModernGlass) {
-      // Sleek Nordic blue-grey reflective glass & brushed aluminum curtain wall (zero pitch-black orange checkerboard)
-      a.fillStyle = '#4c5e70';
-      a.fillRect(0, 0, size, size);
-      h.fillStyle = '#a0a0a0';
-      h.fillRect(0, 0, size, size);
-      r.fillStyle = '#444444';
-      r.fillRect(0, 0, size, size);
-
-      const cols = 6;
-      const rows = 4;
-      const cw = size / cols;
-      const rh = size / rows;
-
-      for (let row = 0; row < rows; row++) {
-        const y0 = row * rh;
-        // Architectural brushed-aluminum & pale-slate spandrel band between floors
-        a.fillStyle = '#6c7782';
-        a.fillRect(0, y0, size, 38);
-        a.fillStyle = '#535e69';
-        a.fillRect(0, y0 + 34, size, 6);
-        h.fillStyle = '#dcdcdc';
-        h.fillRect(0, y0, size, 38);
-        r.fillStyle = '#767676';
-        r.fillRect(0, y0, size, 38);
-
-        for (let col = 0; col < cols; col++) {
-          const x0 = col * cw;
-          const px = x0 + 9;
-          const py = y0 + 42;
-          const pw = cw - 18;
-          const ph = rh - 48;
-
-          const lit = rng() < 0.16;
-          // Reflective Nordic blue-grey sky-tinted architectural curtain glass
-          const gGlass = a.createLinearGradient(px, py, px, py + ph);
-          if (lit) {
-            gGlass.addColorStop(0, '#5a6e82');
-            gGlass.addColorStop(0.45, '#8e8474');
-            gGlass.addColorStop(1, '#5d5c58');
-          } else {
-            gGlass.addColorStop(0, '#3a4f66');
-            gGlass.addColorStop(0.52, '#4f6780');
-            gGlass.addColorStop(1, '#314255');
-          }
-          a.fillStyle = gGlass;
-          a.fillRect(px, py, pw, ph);
-
-          // Subtle interior architectural venetian-blind/ceiling bands so glass has depth
-          a.fillStyle = 'rgba(220, 232, 245, 0.08)';
-          a.fillRect(px, py, pw, ph * 0.24);
-
-          h.fillStyle = '#505050';
-          h.fillRect(px, py, pw, ph);
-          r.fillStyle = '#1c1c1c'; // glossy sky-reflective glass (~0.11 roughness)
-          r.fillRect(px, py, pw, ph);
-
-          // Soft, refined warm-cream office glow (never neon orange blocks)
-          if (lit) {
-            const warm = rng() < 0.5 ? '#edd19a' : '#dfbe82';
-            const eg = e.createLinearGradient(px, py, px, py + ph);
-            eg.addColorStop(0, '#6a583c');
-            eg.addColorStop(0.35, warm);
-            eg.addColorStop(0.75, '#b8945c');
-            eg.addColorStop(1, '#3c2e1c');
-            e.fillStyle = eg;
-            e.fillRect(px + 4, py + 6, pw - 8, ph - 10);
-          }
-
-          // Crisp brushed silver-aluminum curtain-wall mullions
-          a.fillStyle = '#8b959e';
-          a.fillRect(x0, y0, 9, rh);
-          a.fillRect(px + pw * 0.5 - 2, py, 4, ph);
-          a.fillRect(px, py + ph * 0.28, pw, 4);
-          h.fillStyle = '#e8e8e8';
-          h.fillRect(x0, y0, 9, rh);
-          h.fillRect(px + pw * 0.5 - 2, py, 4, ph);
-          h.fillRect(px, py + ph * 0.28, pw, 4);
-          e.fillStyle = '#000000';
-          e.fillRect(px + pw * 0.5 - 3, py, 6, ph);
-          e.fillRect(px, py + ph * 0.28 - 1, pw, 6);
-        }
-      }
-      this.overlayNoise(a, size, 0.03, 1.0);
-    } else {
-      // Classic Nordic urban masonry/plaster facade (4 floors per 12m tile)
-      a.fillStyle = baseHex;
-      a.fillRect(0, 0, size, size);
-      h.fillStyle = '#a8a8a8';
-      h.fillRect(0, 0, size, size);
-      r.fillStyle = '#cfcfcf'; // ~0.81 plaster roughness
-      r.fillRect(0, 0, size, size);
-
-      // Fine masonry/stucco grain (gentle, never noisy)
-      this.overlayNoise(a, size, 0.05, 1.0);
-      this.overlayNoise(h, size, 0.08, 1.0);
-      this.overlayNoise(r, size, 0.06, 1.0);
-
-      // Subtle vertical pilasters / masonry bays
-      const cols = 4;
-      const cw = size / cols;
-      for (let col = 0; col < cols; col++) {
-        a.fillStyle = 'rgba(255, 248, 232, 0.06)';
-        a.fillRect(col * cw, 0, 16, size);
-        h.fillStyle = 'rgba(210, 210, 210, 0.22)';
-        h.fillRect(col * cw, 0, 16, size);
-      }
-
-      // Ground-floor dark recessed stone storefront band (bottom quarter = v: 0..0.25)
-      const gfY = 768;
-      a.fillStyle = plinthHex;
-      a.fillRect(0, gfY, size, 256);
-      this.overlayNoise(a, size, 0.06, 1.0);
-      h.fillStyle = '#bcbcbc';
-      h.fillRect(0, gfY, size, 256);
-      r.fillStyle = '#bdbdbd';
-      r.fillRect(0, gfY, size, 256);
-
-      // Rusticated ashlar stone block joints on ground floor
-      a.strokeStyle = 'rgba(20, 18, 16, 0.30)';
-      h.strokeStyle = '#5a5a5a';
-      a.lineWidth = 2;
-      h.lineWidth = 3;
-      for (let ry = gfY + 32; ry < size; ry += 32) {
-        a.beginPath();
-        a.moveTo(0, ry);
-        a.lineTo(size, ry);
-        a.stroke();
-        h.beginPath();
-        h.moveTo(0, ry);
-        h.lineTo(size, ry);
-        h.stroke();
-      }
-
-      // Projecting stone cornice bands between floors
-      const floorTops = [0, 256, 512, 768];
-      for (let fi = 0; fi < floorTops.length; fi++) {
-        const fy = floorTops[fi];
-        const bandH = fi === 3 ? 22 : 14;
-        a.fillStyle = trimHex;
-        a.fillRect(0, fy, size, bandH);
-        a.fillStyle = 'rgba(20, 16, 14, 0.24)';
-        a.fillRect(0, fy + bandH, size, 7); // under-cornice shadow
-        h.fillStyle = '#e8e8e8';
-        h.fillRect(0, fy, size, bandH);
-        h.fillStyle = '#6e6e6e';
-        h.fillRect(0, fy + bandH, size, 6);
-      }
-
-      // Windows: ~25% warm amber lit rooms, ~75% dark sky-reflecting glass
-      for (let row = 0; row < 4; row++) {
-        const isGround = row === 3;
-        for (let col = 0; col < cols; col++) {
-          const wx = col * cw + (isGround ? 38 : 58);
-          const wy = row * 256 + (isGround ? 44 : 52);
-          const ww = isGround ? cw - 76 : cw - 116;
-          const wh = isGround ? 186 : 148;
-
-          const lit = rng() < (isGround ? 0.28 : 0.24);
-
-          // Moulded stone surround, lintel & sill
-          a.fillStyle = isGround ? '#4a4642' : trimHex;
-          a.fillRect(wx - 12, wy - 16, ww + 24, 16); // lintel
-          a.fillRect(wx - 10, wy + wh, ww + 20, 12); // sill
-          a.fillStyle = isGround ? 'rgba(26, 24, 22, 0.55)' : 'rgba(255, 250, 240, 0.22)';
-          a.fillRect(wx - 8, wy, ww + 16, wh);
-
-          h.fillStyle = '#e2e2e2';
-          h.fillRect(wx - 12, wy - 16, ww + 24, 16);
-          h.fillRect(wx - 10, wy + wh, ww + 20, 12);
-          h.fillStyle = '#c8c8c8';
-          h.fillRect(wx - 8, wy, ww + 16, wh);
-
-          // Deep recessed window aperture
-          h.fillStyle = '#242424';
-          h.fillRect(wx, wy, ww, wh);
-          r.fillStyle = '#141414'; // glossy reflective glass!
-          r.fillRect(wx, wy, ww, wh);
-
-          // Glass interior tone (mostly cool slate/navy reflecting golden sky, warm cream-amber when lit)
-          const gWin = a.createLinearGradient(wx, wy, wx, wy + wh);
-          if (lit) {
-            gWin.addColorStop(0, '#c8a062');
-            gWin.addColorStop(0.55, '#a47842');
-            gWin.addColorStop(1, '#4c3822');
-          } else {
-            gWin.addColorStop(0, '#1e2c3d');
-            gWin.addColorStop(0.5, '#2b3d52');
-            gWin.addColorStop(1, '#16212e');
-          }
-          a.fillStyle = gWin;
-          a.fillRect(wx, wy, ww, wh);
-
-          // Subtle top reveal shadow inside opening
-          a.fillStyle = 'rgba(6, 8, 12, 0.36)';
-          a.fillRect(wx, wy, ww, 10);
-
-          if (lit) {
-            const warmHex = isGround
-              ? '#e4ba76'
-              : rng() < 0.5
-                ? '#e6bd78'
-                : rng() < 0.85
-                  ? '#d4a460'
-                  : '#eed094';
-            const eg = e.createLinearGradient(wx, wy, wx, wy + wh);
-            eg.addColorStop(0, '#785a32');
-            eg.addColorStop(0.32, warmHex);
-            eg.addColorStop(0.75, warmHex);
-            eg.addColorStop(1, '#4a3118');
-            e.fillStyle = eg;
-            e.fillRect(wx + 4, wy + 8, ww - 8, wh - 12);
-          }
-
-          // Crisp Nordic multi-pane wooden mullions (cream/white exterior frames)
-          a.fillStyle = isGround ? '#2b2d32' : '#e8e2d4';
-          h.fillStyle = '#b4b4b4';
-          r.fillStyle = '#a8a8a8';
-          const bar = isGround ? 6 : 5;
-          // Outer sash frame
-          a.strokeStyle = isGround ? '#2b2d32' : '#e8e2d4';
-          a.lineWidth = bar;
-          a.strokeRect(wx + bar * 0.5, wy + bar * 0.5, ww - bar, wh - bar);
-          // Vertical center mullion
-          a.fillRect(wx + ww * 0.5 - bar * 0.5, wy, bar, wh);
-          h.fillRect(wx + ww * 0.5 - bar * 0.5, wy, bar, wh);
-          r.fillRect(wx + ww * 0.5 - bar * 0.5, wy, bar, wh);
-          // Upper transom bar
-          const transomY = wy + wh * (isGround ? 0.28 : 0.34);
-          a.fillRect(wx, transomY, ww, bar);
-          h.fillRect(wx, transomY, ww, bar);
-          r.fillRect(wx, transomY, ww, bar);
-          if (!isGround) {
-            // Lower pane bar
-            a.fillRect(wx, wy + wh * 0.67, ww, 3);
-          }
-
-          // Mask mullions out of emissiveMap so glowing panes look ultra crisp
-          e.fillStyle = '#000000';
-          e.fillRect(wx + ww * 0.5 - bar * 0.5 - 1, wy, bar + 2, wh);
-          e.fillRect(wx, transomY - 1, ww, bar + 2);
-          if (!isGround) {
-            e.fillRect(wx, wy + wh * 0.67 - 1, ww, 5);
-          }
-        }
-      }
-    }
-
-    return {
-      map: this.wrapTex(cAlb, true, 1, 1),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 1.5, 1, 1),
-      roughnessMap: this.wrapTex(cRgh, false, 1, 1),
-      emissiveMap: this.wrapTex(cEm, true, 1, 1),
-    };
-  }
-
-  // 3.3 Mat_MarketHallRed: Authentic 25x8cm Finnish Neo-Gothic red clay brick + crisp light lime mortar
-  private createBrickPBR(): PBRMapSet {
-    const size = 1024;
-    const rng = makeRng(202);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    // Crisp light cream-grey Finnish lime mortar joints (matches markethall_gable.jpg & concept_06)
-    a.fillStyle = '#cfc4b0';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#383838'; // recessed mortar
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#ededeb'; // matte mortar
-    r.fillRect(0, 0, size, size);
-
-    // On Kauppahalli uv_tile_m = 3.5m: 14 cols -> 25cm wide, 42 rows -> 8.3cm tall (true 3:1 masonry!)
-    const rows = 42;
-    const cols = 14;
-    const rh = size / rows;
-    const cw = size / cols;
-    const gap = 3.2;
-
-    for (let row = 0; row < rows; row++) {
-      const offset = (row % 2) * (cw * 0.5);
-      for (let col = -1; col <= cols; col++) {
-        const bx = col * cw + offset + gap * 0.5;
-        const by = row * rh + gap * 0.5;
-        const bw = cw - gap;
-        const bh = rh - gap;
-
-        // Kiln-fired mottled terracotta / warm Oulu Kauppahalli brick tones
-        const tone = rng();
-        const red = Math.floor(124 + tone * 50 + (rng() - 0.5) * 14);
-        const grn = Math.floor(red * (0.33 + rng() * 0.08));
-        const blu = Math.floor(red * (0.24 + rng() * 0.06));
-        a.fillStyle = `rgb(${red},${grn},${blu})`;
-        a.fillRect(bx, by, bw, bh);
-
-        // Brick face relief & subtle roughness variation
-        const hv = Math.floor(185 + rng() * 55);
-        h.fillStyle = `rgb(${hv},${hv},${hv})`;
-        h.fillRect(bx + 1, by + 1, bw - 2, bh - 2);
-
-        const rv = Math.floor(168 + rng() * 48);
-        r.fillStyle = `rgb(${rv},${rv},${rv})`;
-        r.fillRect(bx, by, bw, bh);
-      }
-    }
-
-    this.overlayNoise(a, size, 0.10, 1.0);
-    this.overlayNoise(h, size, 0.14, 1.0);
-
-    return {
-      map: this.wrapTex(cAlb, true, 1, 1),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 2.0, 1, 1),
-      roughnessMap: this.wrapTex(cRgh, false, 1, 1),
-    };
-  }
-
-  // 3.4 Mat_GranaryRed: Weathered Finnish red ochre (punamulta) vertical timber planks
-  private createTimberPBR(): PBRMapSet {
-    const size = 1024;
-    const rng = makeRng(303);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    a.fillStyle = '#7b2318';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#c8c8c8';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#d4d4d4';
-    r.fillRect(0, 0, size, size);
-
-    const plankCount = 16;
-    const pw = size / plankCount;
-
-    for (let i = 0; i < plankCount; i++) {
-      const px = i * pw;
-      const shade = 105 + Math.floor(rng() * 34);
-      const g = Math.floor(shade * 0.27);
-      const b = Math.floor(shade * 0.19);
-      a.fillStyle = `rgb(${shade},${g},${b})`;
-      a.fillRect(px + 3, 0, pw - 6, size);
-
-      // Plank height variation + deep recessed board-and-batten seam
-      const hv = Math.floor(170 + rng() * 50);
-      h.fillStyle = `rgb(${hv},${hv},${hv})`;
-      h.fillRect(px + 4, 0, pw - 8, size);
-      h.fillStyle = '#202020';
-      h.fillRect(px, 0, 5, size);
-      a.fillStyle = 'rgba(26, 8, 6, 0.72)';
-      a.fillRect(px, 0, 4, size);
-
-      // Vertical wood grain streaks + subtle weathered timber silvering
-      for (let s = 0; s < 18; s++) {
-        const sx = px + 5 + rng() * (pw - 10);
-        const sw = 1 + rng() * 2.5;
-        const dark = rng() < 0.72;
-        a.fillStyle = dark ? 'rgba(34, 10, 6, 0.22)' : 'rgba(195, 165, 140, 0.14)';
-        a.fillRect(sx, 0, sw, size);
-        h.fillStyle = dark ? 'rgba(90, 90, 90, 0.24)' : 'rgba(235, 235, 235, 0.18)';
-        h.fillRect(sx, 0, sw, size);
-      }
-
-      const rv = Math.floor(185 + rng() * 48);
-      r.fillStyle = `rgb(${rv},${rv},${rv})`;
-      r.fillRect(px + 3, 0, pw - 6, size);
-    }
-
-    this.overlayNoise(a, size, 0.08, 1.0);
-    this.overlayNoise(h, size, 0.12, 1.0);
-
-    return {
-      map: this.wrapTex(cAlb, true, 2, 2),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 2.0, 2, 2),
-      roughnessMap: this.wrapTex(cRgh, false, 2, 2),
-    };
-  }
-
-  // 3.5 Mat_TheatreConcrete: Board-formed brutalist concrete panels with formwork tie-holes
-  private createTheatreConcretePBR(): PBRMapSet {
-    const size = 1024;
-    const rng = makeRng(404);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    a.fillStyle = '#9a9892';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#c4c4c4';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#cfcfcf';
-    r.fillRect(0, 0, size, size);
-
-    // Subtle horizontal board-formwork slats
-    const boardH = 32;
-    for (let y = 0; y < size; y += boardH) {
-      const v = 144 + Math.floor((rng() - 0.5) * 16);
-      a.fillStyle = `rgb(${v},${v - 2},${v - 6})`;
-      a.fillRect(0, y, size, boardH - 1);
-      const hv = 186 + Math.floor((rng() - 0.5) * 18);
-      h.fillStyle = `rgb(${hv},${hv},${hv})`;
-      h.fillRect(0, y, size, boardH - 1);
-      h.fillStyle = '#8e8e8e';
-      h.fillRect(0, y, size, 2);
-    }
-
-    // Large architectural panel joints (2x4 grid)
-    const pCols = 2;
-    const pRows = 4;
-    const pw = size / pCols;
-    const ph = size / pRows;
-
-    for (let row = 0; row < pRows; row++) {
-      for (let col = 0; col < pCols; col++) {
-        const px = col * pw;
-        const py = row * ph;
-        a.strokeStyle = 'rgba(42, 40, 38, 0.45)';
-        a.lineWidth = 4;
-        a.strokeRect(px + 2, py + 2, pw - 4, ph - 4);
-
-        h.strokeStyle = '#383838';
-        h.lineWidth = 5;
-        h.strokeRect(px + 2, py + 2, pw - 4, ph - 4);
-
-        // Characteristic brutalist circular formwork tie-holes (4 per panel)
-        const holes: Array<[number, number]> = [
-          [px + pw * 0.22, py + ph * 0.28],
-          [px + pw * 0.78, py + ph * 0.28],
-          [px + pw * 0.22, py + ph * 0.72],
-          [px + pw * 0.78, py + ph * 0.72],
-        ];
-        for (const [tx, ty] of holes) {
-          a.fillStyle = 'rgba(40, 38, 36, 0.72)';
-          a.beginPath();
-          a.arc(tx, ty, 6.5, 0, Math.PI * 2);
-          a.fill();
-          h.fillStyle = '#181818';
-          h.beginPath();
-          h.arc(tx, ty, 7.5, 0, Math.PI * 2);
-          h.fill();
-        }
-      }
-    }
-
-    // Subtle Nordic rain-wash streaks & mineral grain
-    for (let i = 0; i < 65; i++) {
-      const sx = rng() * size;
-      const sw = 6 + rng() * 24;
-      const g = a.createLinearGradient(sx, 0, sx, size);
-      g.addColorStop(0, 'rgba(52, 50, 48, 0.10)');
-      g.addColorStop(0.6, 'rgba(52, 50, 48, 0.03)');
-      g.addColorStop(1, 'rgba(52, 50, 48, 0.0)');
-      a.fillStyle = g;
-      a.fillRect(sx, 0, sw, size);
-    }
-
-    this.overlayNoise(a, size, 0.10, 1.0);
-    this.overlayNoise(h, size, 0.16, 1.0);
-    this.overlayNoise(r, size, 0.14, 1.0);
-
-    return {
-      map: this.wrapTex(cAlb, true, 2, 2),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 1.65, 2, 2),
-      roughnessMap: this.wrapTex(cRgh, false, 2, 2),
-    };
-  }
-
   // 3.6 Mat_CopperDome: Standing-seam verdigris copper patina
   private createCopperDomePBR(): PBRMapSet {
     const size = 1024;
@@ -1119,220 +569,6 @@ export class GoldenHourScene {
     return {
       map: this.wrapTex(cAlb, true, 2, 2),
       normalMap: this.heightCanvasToNormalTex(cHgt, 2.0, 2, 2),
-      roughnessMap: this.wrapTex(cRgh, false, 2, 2),
-    };
-  }
-
-  // 3.7 Mat_CobblePlaza: Nordic granite cobblestones with glossy worn crowns & matte sand joints
-  private createCobblePlazaPBR(): PBRMapSet {
-    const size = 1024;
-    const rng = makeRng(606);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    // Dark sandy mortar bed
-    a.fillStyle = '#45423d';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#242424';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#f0f0f0';
-    r.fillRect(0, 0, size, size);
-
-    const rows = 24;
-    const cols = 16;
-    const rh = size / rows;
-    const cw = size / cols;
-
-    for (let row = 0; row < rows; row++) {
-      const off = (row % 2) * (cw * 0.5);
-      for (let col = -1; col <= cols; col++) {
-        const jx = (rng() - 0.5) * 4;
-        const jy = (rng() - 0.5) * 3;
-        const x = col * cw + off + 4 + jx;
-        const y = row * rh + 4 + jy;
-        const w = cw - 8;
-        const ht = rh - 8;
-
-        // Nordic granite palette: cool grey, warm rose-granite, dark charcoal
-        const pick = rng();
-        let cr: number, cg: number, cb: number;
-        if (pick < 0.35) {
-          const v = 112 + Math.floor(rng() * 34);
-          cr = v + 10; cg = v; cb = v - 4; // warm rose granite
-        } else if (pick < 0.72) {
-          const v = 96 + Math.floor(rng() * 36);
-          cr = v; cg = v + 2; cb = v + 6; // cool grey granite
-        } else {
-          const v = 68 + Math.floor(rng() * 24);
-          cr = v + 2; cg = v + 2; cb = v + 4; // dark granite
-        }
-
-        const cx = x + w * 0.5;
-        const cy = y + ht * 0.5;
-        a.fillStyle = `rgb(${cr},${cg},${cb})`;
-        a.beginPath();
-        a.roundRect(x, y, w, ht, 6);
-        a.fill();
-
-        // Domed cobble crown in heightmap
-        const gh = h.createRadialGradient(cx, cy, 2, cx, cy, Math.max(w, ht) * 0.65);
-        const peak = 195 + Math.floor(rng() * 50);
-        gh.addColorStop(0, `rgb(${peak},${peak},${peak})`);
-        gh.addColorStop(0.8, 'rgb(145,145,145)');
-        gh.addColorStop(1, 'rgb(52,52,52)');
-        h.fillStyle = gh;
-        h.beginPath();
-        h.roundRect(x, y, w, ht, 6);
-        h.fill();
-
-        // Polished granite top catches golden sun (roughness ~0.46)
-        const rv = 105 + Math.floor(rng() * 44);
-        r.fillStyle = `rgb(${rv},${rv},${rv})`;
-        r.beginPath();
-        r.roundRect(x + 2, y + 2, w - 4, ht - 4, 5);
-        r.fill();
-      }
-    }
-
-    this.overlayNoise(a, size, 0.09, 1.0);
-    this.overlayNoise(h, size, 0.10, 1.0);
-
-    return {
-      map: this.wrapTex(cAlb, true, 3, 3),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 1.8, 3, 3),
-      roughnessMap: this.wrapTex(cRgh, false, 3, 3),
-    };
-  }
-
-  // 3.8 Mat_ParkGrass: Organic textured Nordic meadow grass
-  private createParkGrassPBR(): PBRMapSet {
-    const size = 1024;
-    const rng = makeRng(707);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    a.fillStyle = '#364d26';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#787878';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#dedede';
-    r.fillRect(0, 0, size, size);
-
-    // Organic soil/moss/clover mottling patches
-    for (let i = 0; i < 120; i++) {
-      const x = rng() * size;
-      const y = rng() * size;
-      const rad = 28 + rng() * 95;
-      const g = a.createRadialGradient(x, y, 2, x, y, rad);
-      const t = rng();
-      if (t < 0.45) {
-        g.addColorStop(0, 'rgba(84, 108, 42, 0.28)'); // warm sunlit olive grass
-      } else if (t < 0.80) {
-        g.addColorStop(0, 'rgba(34, 56, 26, 0.30)'); // deep mossy green
-      } else {
-        g.addColorStop(0, 'rgba(116, 98, 46, 0.22)'); // early autumn golden meadow
-      }
-      g.addColorStop(1, 'rgba(54, 77, 38, 0)');
-      a.fillStyle = g;
-      a.fillRect(x - rad, y - rad, rad * 2, rad * 2);
-    }
-
-    // Fine directional grass blade tufts
-    for (let i = 0; i < 14000; i++) {
-      const x = rng() * size;
-      const y = rng() * size;
-      const len = 4 + rng() * 9;
-      const ang = (rng() - 0.5) * 1.4;
-      const bright = rng();
-      if (bright < 0.5) {
-        a.strokeStyle = 'rgba(92, 118, 48, 0.36)';
-        h.strokeStyle = 'rgba(210, 210, 210, 0.45)';
-      } else if (bright < 0.88) {
-        a.strokeStyle = 'rgba(36, 54, 24, 0.40)';
-        h.strokeStyle = 'rgba(65, 65, 65, 0.45)';
-      } else {
-        a.strokeStyle = 'rgba(168, 134, 56, 0.34)'; // scattered golden birch leaf flecks
-        h.strokeStyle = 'rgba(225, 225, 225, 0.45)';
-      }
-      a.lineWidth = 1.2;
-      a.beginPath();
-      a.moveTo(x, y);
-      a.lineTo(x + Math.sin(ang) * len, y - Math.cos(ang) * len);
-      a.stroke();
-
-      h.lineWidth = 1.4;
-      h.beginPath();
-      h.moveTo(x, y);
-      h.lineTo(x + Math.sin(ang) * len, y - Math.cos(ang) * len);
-      h.stroke();
-    }
-
-    this.overlayNoise(r, size, 0.14, 1.0);
-
-    return {
-      map: this.wrapTex(cAlb, true, 3, 3),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 1.0, 3, 3),
-      roughnessMap: this.wrapTex(cRgh, false, 3, 3),
-    };
-  }
-
-  // 3.9 Mat_CathedralWall & Mat_CityHallOchre: Clean, uniform Empire / Neo-Renaissance stucco plaster
-  private createStuccoPBR(baseHex: string, seed: number): PBRMapSet {
-    const size = 1024;
-    const rng = makeRng(seed * 919);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    a.fillStyle = baseHex;
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#848484';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#c8c8c8';
-    r.fillRect(0, 0, size, size);
-
-    // Delicate classical Empire horizontal ashlar scoring & faint vertical joints (zero blotches!)
-    a.strokeStyle = 'rgba(82, 66, 44, 0.08)';
-    h.strokeStyle = 'rgba(98, 98, 98, 0.28)';
-    a.lineWidth = 2;
-    h.lineWidth = 2;
-    for (let row = 0; row < 8; row++) {
-      const y = row * 128;
-      a.beginPath();
-      a.moveTo(0, y);
-      a.lineTo(size, y);
-      a.stroke();
-      h.beginPath();
-      h.moveTo(0, y);
-      h.lineTo(size, y);
-      h.stroke();
-
-      const offset = (row % 2) * 128;
-      for (let x = offset; x < size; x += 256) {
-        a.beginPath();
-        a.moveTo(x, y);
-        a.lineTo(x, y + 128);
-        a.stroke();
-      }
-    }
-
-    // Subtle micro-plaster sand grain
-    for (let i = 0; i < 4000; i++) {
-      const x = rng() * size;
-      const y = rng() * size;
-      a.fillStyle = rng() < 0.5 ? 'rgba(255, 250, 238, 0.05)' : 'rgba(90, 72, 48, 0.045)';
-      a.fillRect(x, y, 2, 2);
-    }
-
-    this.overlayNoise(a, size, 0.025, 1.0);
-    this.overlayNoise(h, size, 0.09, 1.0);
-    this.overlayNoise(r, size, 0.05, 1.0);
-
-    return {
-      map: this.wrapTex(cAlb, true, 2, 2),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 0.45, 2, 2),
       roughnessMap: this.wrapTex(cRgh, false, 2, 2),
     };
   }
@@ -1412,66 +648,6 @@ export class GoldenHourScene {
     };
   }
 
-  // 3.11 Mat_AutumnFoliage & Mat_AutumnFoliageGold: Isotropic circular leaf-cluster stipple (zero UV stripes)
-  private createFoliagePBR(golden: boolean): PBRMapSet {
-    const size = 512;
-    const rng = makeRng(golden ? 1717 : 1616);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    a.fillStyle = golden ? '#6e521e' : '#2d471e';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#707070';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#c8c8c8';
-    r.fillRect(0, 0, size, size);
-
-    const palette = golden
-      ? ['#9e7624', '#c9972e', '#7d5e20', '#deb040', '#5f4b1c', '#b57c26']
-      : ['#3a5824', '#4d6f2c', '#2a431b', '#667f30', '#87782c', '#354f21'];
-
-    // Purely isotropic circular leaf stipple dabs (wrapped toroidally so zero seams or directional bands!)
-    for (let i = 0; i < 3200; i++) {
-      const cx = rng() * size;
-      const cy = rng() * size;
-      const rad = 3.0 + rng() * 5.5;
-      const col = palette[Math.floor(rng() * palette.length)];
-      const hv = 105 + Math.floor(rng() * 115);
-      const rv = 158 + Math.floor(rng() * 68);
-
-      for (const ox of [-size, 0, size]) {
-        const px = cx + ox;
-        if (px + rad < 0 || px - rad > size) continue;
-        for (const oy of [-size, 0, size]) {
-          const py = cy + oy;
-          if (py + rad < 0 || py - rad > size) continue;
-
-          a.fillStyle = col;
-          a.beginPath();
-          a.arc(px, py, rad, 0, Math.PI * 2);
-          a.fill();
-
-          h.fillStyle = `rgb(${hv},${hv},${hv})`;
-          h.beginPath();
-          h.arc(px, py, rad, 0, Math.PI * 2);
-          h.fill();
-
-          r.fillStyle = `rgb(${rv},${rv},${rv})`;
-          r.beginPath();
-          r.arc(px, py, rad, 0, Math.PI * 2);
-          r.fill();
-        }
-      }
-    }
-
-    return {
-      map: this.wrapTex(cAlb, true, 3, 3),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 0.7, 3, 3),
-      roughnessMap: this.wrapTex(cRgh, false, 3, 3),
-    };
-  }
-
   private createBrakeBoardTexture(label: string, bg: string, fg: string): THREE.CanvasTexture {
     const c = document.createElement('canvas');
     c.width = 512;
@@ -1525,44 +701,6 @@ export class GoldenHourScene {
     return tex;
   }
 
-  private createWoodDeckPBR(): PBRMapSet {
-    const size = 512;
-    const rng = makeRng(1111);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    a.fillStyle = '#6c5c4c';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#b4b4b4';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#d4d4d4';
-    r.fillRect(0, 0, size, size);
-
-    const planks = 12;
-    const ph = size / planks;
-    for (let i = 0; i < planks; i++) {
-      const py = i * ph;
-      const v = 92 + Math.floor(rng() * 30);
-      a.fillStyle = `rgb(${v + 14},${v + 2},${v - 10})`;
-      a.fillRect(0, py + 2, size, ph - 4);
-      a.fillStyle = 'rgba(20, 16, 12, 0.72)';
-      a.fillRect(0, py, size, 3);
-      h.fillStyle = '#242424';
-      h.fillRect(0, py, size, 3);
-      const hv = 165 + Math.floor(rng() * 45);
-      h.fillStyle = `rgb(${hv},${hv},${hv})`;
-      h.fillRect(0, py + 3, size, ph - 5);
-    }
-    this.overlayNoise(a, size, 0.12, 1.0);
-    this.overlayNoise(h, size, 0.14, 1.0);
-    return {
-      map: this.wrapTex(cAlb, true, 2, 2),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 1.6, 2, 2),
-      roughnessMap: this.wrapTex(cRgh, false, 2, 2),
-    };
-  }
-
   private createBirchBarkPBR(): PBRMapSet {
     const size = 512;
     const rng = makeRng(1212);
@@ -1596,206 +734,6 @@ export class GoldenHourScene {
       map: this.wrapTex(cAlb, true, 1, 2),
       normalMap: this.heightCanvasToNormalTex(cHgt, 1.4, 1, 2),
       roughnessMap: this.wrapTex(cRgh, false, 1, 2),
-    };
-  }
-
-  // 3.12 Mat_Sidewalk: Warm Nordic granite pedestrian paving slabs (matches concept_04 & Oulu streets)
-  private createNordicPavingPBR(): PBRMapSet {
-    const size = 1024;
-    const rng = makeRng(1313);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    // Recessed warm sandy joint bed
-    a.fillStyle = '#534f49';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#383838';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#e8e8e8';
-    r.fillRect(0, 0, size, size);
-
-    const rows = 12;
-    const cols = 8;
-    const rh = size / rows;
-    const cw = size / cols;
-    const gap = 4.5;
-
-    for (let row = 0; row < rows; row++) {
-      const off = (row % 2) * (cw * 0.5);
-      for (let col = -1; col <= cols; col++) {
-        const x = col * cw + off + gap * 0.5;
-        const y = row * rh + gap * 0.5;
-        const w = cw - gap;
-        const ht = rh - gap;
-
-        // Warm Nordic granite slab palette (warm taupe-grey, subtle rose granite, cool silver granite)
-        const pick = rng();
-        let cr: number, cg: number, cb: number;
-        if (pick < 0.42) {
-          const v = 124 + Math.floor(rng() * 24);
-          cr = v + 8; cg = v + 3; cb = v - 4;
-        } else if (pick < 0.78) {
-          const v = 112 + Math.floor(rng() * 26);
-          cr = v + 3; cg = v + 2; cb = v;
-        } else {
-          const v = 96 + Math.floor(rng() * 22);
-          cr = v + 6; cg = v + 1; cb = v - 2;
-        }
-        a.fillStyle = `rgb(${cr},${cg},${cb})`;
-        a.fillRect(x, y, w, ht);
-
-        // Subtle stone bevel border highlight
-        a.strokeStyle = 'rgba(235, 228, 215, 0.14)';
-        a.lineWidth = 2;
-        a.strokeRect(x + 2, y + 2, w - 4, ht - 4);
-
-        const hv = 178 + Math.floor(rng() * 38);
-        h.fillStyle = `rgb(${hv},${hv},${hv})`;
-        h.fillRect(x + 2, y + 2, w - 4, ht - 4);
-
-        const rv = 152 + Math.floor(rng() * 44);
-        r.fillStyle = `rgb(${rv},${rv},${rv})`;
-        r.fillRect(x, y, w, ht);
-      }
-    }
-
-    // Fine granite mineral speckle + subtle organic weathering
-    for (let i = 0; i < 6500; i++) {
-      const sx = rng() * size;
-      const sy = rng() * size;
-      a.fillStyle = rng() < 0.5 ? 'rgba(240, 232, 220, 0.16)' : 'rgba(42, 38, 34, 0.18)';
-      a.fillRect(sx, sy, 2, 2);
-    }
-    this.overlayNoise(a, size, 0.08, 1.0);
-    this.overlayNoise(h, size, 0.12, 1.0);
-    this.overlayNoise(r, size, 0.10, 1.0);
-
-    return {
-      map: this.wrapTex(cAlb, true, 1, 1),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 1.25, 1, 1),
-      roughnessMap: this.wrapTex(cRgh, false, 1, 1),
-    };
-  }
-
-  // 3.13 Mat_CityGround: Warm Nordic urban courtyard granite paving & plaza stone (eliminates flat grey wasteland)
-  private createCityGroundPBR(): PBRMapSet {
-    const size = 1024;
-    const rng = makeRng(1414);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    a.fillStyle = '#4f4c48';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#404040';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#e0e0e0';
-    r.fillRect(0, 0, size, size);
-
-    // 12m world tile -> 16x16 courtyard stone paver grid (~0.75m stone flags + warm mineral mottling)
-    const grid = 16;
-    const cell = size / grid;
-    for (let row = 0; row < grid; row++) {
-      const off = (row % 2) * (cell * 0.5);
-      for (let col = -1; col <= grid; col++) {
-        const x = col * cell + off + 2;
-        const y = row * cell + 2;
-        const w = cell - 4;
-        const ht = cell - 4;
-        const v = 90 + Math.floor(rng() * 30);
-        const warm = rng() < 0.5 ? 6 : 2;
-        a.fillStyle = `rgb(${v + warm},${v + 2},${v - 2})`;
-        a.fillRect(x, y, w, ht);
-
-        const hv = 165 + Math.floor(rng() * 44);
-        h.fillStyle = `rgb(${hv},${hv},${hv})`;
-        h.fillRect(x + 1, y + 1, w - 2, ht - 2);
-
-        const rv = 172 + Math.floor(rng() * 48);
-        r.fillStyle = `rgb(${rv},${rv},${rv})`;
-        r.fillRect(x, y, w, ht);
-      }
-    }
-
-    // Soft organic urban plaza weathering patches so aerial & mid-ground courtyards look varied and natural
-    for (let i = 0; i < 65; i++) {
-      const cx = rng() * size;
-      const cy = rng() * size;
-      const rad = 40 + rng() * 110;
-      const g = a.createRadialGradient(cx, cy, 4, cx, cy, rad);
-      const t = rng();
-      g.addColorStop(
-        0,
-        t < 0.45
-          ? 'rgba(132, 122, 108, 0.20)'
-          : t < 0.8
-            ? 'rgba(58, 56, 52, 0.22)'
-            : 'rgba(110, 96, 78, 0.16)'
-      );
-      g.addColorStop(1, 'rgba(90, 86, 80, 0)');
-      a.fillStyle = g;
-      a.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
-    }
-
-    this.overlayNoise(a, size, 0.10, 1.0);
-    this.overlayNoise(h, size, 0.14, 1.0);
-    this.overlayNoise(r, size, 0.12, 1.0);
-
-    return {
-      map: this.wrapTex(cAlb, true, 1, 1),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 1.05, 1, 1),
-      roughnessMap: this.wrapTex(cRgh, false, 1, 1),
-    };
-  }
-
-  // 3.14 Mat_Seawall / Mat_Granite / Mat_GraniteCurb: Dressed Nordic granite masonry blocks
-  private createGraniteMasonryPBR(): PBRMapSet {
-    const size = 512;
-    const rng = makeRng(1515);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    a.fillStyle = '#474542';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#323232';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#dcdcdc';
-    r.fillRect(0, 0, size, size);
-
-    const rows = 8;
-    const cols = 4;
-    const rh = size / rows;
-    const cw = size / cols;
-    for (let row = 0; row < rows; row++) {
-      const off = (row % 2) * (cw * 0.5);
-      for (let col = -1; col <= cols; col++) {
-        const x = col * cw + off + 3;
-        const y = row * rh + 3;
-        const w = cw - 6;
-        const ht = rh - 6;
-        const v = 104 + Math.floor(rng() * 34);
-        const rose = rng() < 0.35 ? 10 : 3;
-        a.fillStyle = `rgb(${v + rose},${v + 2},${v - 1})`;
-        a.fillRect(x, y, w, ht);
-
-        const hv = 175 + Math.floor(rng() * 55);
-        h.fillStyle = `rgb(${hv},${hv},${hv})`;
-        h.fillRect(x + 2, y + 2, w - 4, ht - 4);
-
-        const rv = 216 + Math.floor(rng() * 32); // Matte dressed granite (~0.85..0.97 roughness)
-        r.fillStyle = `rgb(${rv},${rv},${rv})`;
-        r.fillRect(x, y, w, ht);
-      }
-    }
-    this.overlayNoise(a, size, 0.12, 1.0);
-    this.overlayNoise(h, size, 0.16, 1.0);
-
-    return {
-      map: this.wrapTex(cAlb, true, 1, 1),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 1.45, 1, 1),
-      roughnessMap: this.wrapTex(cRgh, false, 1, 1),
     };
   }
 
@@ -1855,48 +793,6 @@ export class GoldenHourScene {
       map: this.wrapTex(cAlb, true, 2, 2),
       normalMap: this.heightCanvasToNormalTex(cHgt, 0.22, 2, 2),
       roughnessMap: this.wrapTex(cRgh, false, 2, 2),
-    };
-  }
-
-  // 3.15 Mat_BarrierConcrete: Weathered street-circuit precast concrete Jersey barriers
-  private createConcreteBarrierPBR(): PBRMapSet {
-    const size = 512;
-    const rng = makeRng(1818);
-    const [cAlb, a] = this.makeCanvas(size);
-    const [cHgt, h] = this.makeCanvas(size);
-    const [cRgh, r] = this.makeCanvas(size);
-
-    a.fillStyle = '#979188';
-    a.fillRect(0, 0, size, size);
-    h.fillStyle = '#b0b0b0';
-    h.fillRect(0, 0, size, size);
-    r.fillStyle = '#e8e8e8'; // Matte precast concrete (~0.91 roughness, zero white specular blowout)
-    r.fillRect(0, 0, size, size);
-
-    // Precast segment joints along the barrier length
-    for (const y of [0, 256]) {
-      a.fillStyle = 'rgba(38, 36, 34, 0.55)';
-      a.fillRect(0, y, size, 6);
-      h.fillStyle = '#303030';
-      h.fillRect(0, y, size, 6);
-    }
-    // Subtle road grime & rubber brush scuffs
-    for (let i = 0; i < 24; i++) {
-      const sx = rng() * size;
-      const sy = rng() * size;
-      const sw = 12 + rng() * 38;
-      const sh = 35 + rng() * 90;
-      a.fillStyle = rng() < 0.6 ? 'rgba(52, 50, 48, 0.14)' : 'rgba(218, 212, 200, 0.12)';
-      a.fillRect(sx, sy, sw, sh);
-    }
-    this.overlayNoise(a, size, 0.11, 1.0);
-    this.overlayNoise(h, size, 0.18, 1.0);
-    this.overlayNoise(r, size, 0.14, 1.0);
-
-    return {
-      map: this.wrapTex(cAlb, true, 1, 1),
-      normalMap: this.heightCanvasToNormalTex(cHgt, 1.2, 1, 1),
-      roughnessMap: this.wrapTex(cRgh, false, 1, 1),
     };
   }
 
@@ -2048,36 +944,27 @@ export class GoldenHourScene {
 
   async loadWorldAndCar(meta: TrackMeta): Promise<CarRig> {
     const loader = new GLTFLoader();
-    const [trackGltf, lmGltf, cityGltf, propsGltf, carGltf] = await Promise.all([
+    const textures = new THREE.TextureLoader();
+    const surfaces = new SurfaceLibrary();
+    const [trackGltf, lmGltf, cityGltf, propsGltf, carGltf, treesGltf, leafMap, leafNormal] = await Promise.all([
       loader.loadAsync('./models/oulu_track.glb'),
       loader.loadAsync('./models/oulu_landmarks.glb'),
       loader.loadAsync('./models/oulu_city.glb'),
       loader.loadAsync('./models/oulu_props.glb'),
       loader.loadAsync('./models/porsche_911.glb'),
+      loader.loadAsync('./models/oulu_trees.glb'),
+      textures.loadAsync('./textures/foliage_col.webp'),
+      textures.loadAsync('./textures/foliage_nor.webp'),
+      surfaces.load(this.maxAnisotropy),
       loadSkyMap(this.skyUniforms),
     ]);
     this.bakePMREMEnvironment();
 
     // Synthesize high-res procedural PBR atlases
-    const asphaltPBR = this.createAsphaltPBR();
-    const brickPBR = this.createBrickPBR();
-    const timberPBR = this.createTimberPBR();
-    const theatreConcretePBR = this.createTheatreConcretePBR();
     const copperDomePBR = this.createCopperDomePBR();
-    const cobblePlazaPBR = this.createCobblePlazaPBR();
-    const parkGrassPBR = this.createParkGrassPBR();
-    const cathedralWallPBR = this.createStuccoPBR('#ecd596', 808);
-    const cityHallWallPBR = this.createStuccoPBR('#d89d50', 909);
     const warmGlassPBR = this.createWarmGlassPBR();
-    const woodDeckPBR = this.createWoodDeckPBR();
     const birchBarkPBR = this.createBirchBarkPBR();
-    const foliageGreenPBR = this.createFoliagePBR(false);
-    const foliageGoldPBR = this.createFoliagePBR(true);
-    const nordicPavingPBR = this.createNordicPavingPBR();
-    const cityGroundPBR = this.createCityGroundPBR();
-    const graniteMasonryPBR = this.createGraniteMasonryPBR();
     const polishedGranitePBR = this.createPolishedGranitePBR();
-    const barrierConcretePBR = this.createConcreteBarrierPBR();
     const standingSeamRoofPBR = this.createStandingSeamRoofPBR();
 
     const polishedRotuaariGraniteMat = new THREE.MeshStandardMaterial({
@@ -2097,18 +984,8 @@ export class GoldenHourScene {
     const gantryFasciaTex = this.createGantryFasciaTexture();
     const chevronTex = this.createChevronTexture();
 
-    const facadeConfigs: Record<
-      string,
-      { base: string; trim: string; plinth: string; seed: number; modern: boolean }
-    > = {
-      Mat_Bldg_Ochre: { base: '#cca165', trim: '#efe7d6', plinth: '#666059', seed: 1, modern: false },
-      Mat_Bldg_Terracotta: { base: '#9e523c', trim: '#e6dccb', plinth: '#5f5954', seed: 2, modern: false },
-      Mat_Bldg_Cream: { base: '#d8ceb9', trim: '#f0eae0', plinth: '#68635d', seed: 3, modern: false },
-      Mat_Bldg_NordicBlue: { base: '#697e92', trim: '#e6e8ea', plinth: '#5b6168', seed: 4, modern: false },
-      Mat_Bldg_ModernGlass: { base: '#4c5e70', trim: '#8b959e', plinth: '#4a5460', seed: 5, modern: true },
-    };
-
-    const facadeCache = new Map<string, PBRMapSet>();
+    const world = new WorldMaterials(surfaces, meta.totalLength, this.maxAnisotropy);
+    this.world = world;
     // Key by Material instance (WeakSet), NEVER by material name string, so shared names across GLBs are all enhanced!
     const seenMaterials = new WeakSet<THREE.Material>();
 
@@ -2116,9 +993,8 @@ export class GoldenHourScene {
       if (!std || !std.name || seenMaterials.has(std)) return;
       seenMaterials.add(std);
 
-      if (std.name === 'Mat_Asphalt') {
-        this.applyPBRSet(std, asphaltPBR, { roughness: 1.0, metalness: 0.04, normalScale: 0.38, envMapIntensity: 0.92 });
-      } else if (std.name === 'Mat_RoadLine' || std.name === 'Mat_Checkered' || std.name === 'Mat_CheckeredBlack') {
+      if (world.apply(std)) return;
+      if (std.name === 'Mat_RoadLine' || std.name === 'Mat_Checkered' || std.name === 'Mat_CheckeredBlack') {
         // Prevent any distance z-fighting on road markings sitting 6-14mm above asphalt
         std.polygonOffset = true;
         std.polygonOffsetFactor = -1;
@@ -2179,24 +1055,6 @@ export class GoldenHourScene {
         std.roughness = 0.36;
         std.envMapIntensity = 1.2;
         std.needsUpdate = true;
-      } else if (std.name === 'Mat_WoodDeck') {
-        this.applyPBRSet(std, woodDeckPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.85 });
-      } else if (facadeConfigs[std.name]) {
-        const cfg = facadeConfigs[std.name];
-        let pbr = facadeCache.get(std.name);
-        if (!pbr) {
-          pbr = this.createFacadePBR(cfg.base, cfg.trim, cfg.plinth, cfg.seed, cfg.modern);
-          facadeCache.set(std.name, pbr);
-        }
-        this.applyPBRSet(std, pbr, {
-          roughness: 1.0,
-          metalness: cfg.modern ? 0.52 : 0.06,
-          normalScale: cfg.modern ? 0.46 : 0.50,
-          envMapIntensity: cfg.modern ? 1.55 : 0.88,
-        });
-        std.emissive.set('#ffcf86');
-        std.emissiveIntensity = cfg.modern ? 0.22 : 0.30;
-        this.windowEmissiveMats.push({ mat: std, baseIntensity: cfg.modern ? 0.22 : 0.30 });
       } else if (std.name === 'Mat_WarmGlass') {
         this.applyPBRSet(std, warmGlassPBR, {
           roughness: 1.0,
@@ -2207,31 +1065,8 @@ export class GoldenHourScene {
         std.emissive.set('#ffcf84');
         std.emissiveIntensity = 0.34;
         this.windowEmissiveMats.push({ mat: std, baseIntensity: 0.34 });
-      } else if (std.name === 'Mat_MarketHallRed') {
-        this.applyPBRSet(std, brickPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.85 });
-      } else if (std.name === 'Mat_GranaryRed') {
-        this.applyPBRSet(std, timberPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.90 });
-      } else if (std.name === 'Mat_TheatreConcrete') {
-        this.applyPBRSet(std, theatreConcretePBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.80 });
       } else if (std.name === 'Mat_CopperDome') {
         this.applyPBRSet(std, copperDomePBR, { roughness: 1.0, metalness: 0.42, normalScale: 0.95, envMapIntensity: 1.15 });
-      } else if (std.name === 'Mat_CobblePlaza') {
-        this.applyPBRSet(std, cobblePlazaPBR, { roughness: 1.0, metalness: 0.04, normalScale: 0.82, envMapIntensity: 0.72 });
-      } else if (std.name === 'Mat_ParkGrass') {
-        this.applyPBRSet(std, parkGrassPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.65, envMapIntensity: 0.48 });
-      } else if (std.name === 'Mat_Pikisaari') {
-        this.applyPBRSet(std, parkGrassPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.55, envMapIntensity: 0.45 });
-        std.color.set('#b8c4a6'); // subtle boreal conifer-meadow tone on estuary islands
-      } else if (std.name === 'Mat_Sidewalk') {
-        this.applyPBRSet(std, nordicPavingPBR, { roughness: 1.0, metalness: 0.02, normalScale: 0.72, envMapIntensity: 0.62 });
-      } else if (std.name === 'Mat_CityGround') {
-        this.applyPBRSet(std, cityGroundPBR, { roughness: 1.0, metalness: 0.02, normalScale: 0.62, envMapIntensity: 0.55 });
-      } else if (std.name === 'Mat_Seawall' || std.name === 'Mat_Granite') {
-        this.applyPBRSet(std, graniteMasonryPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.70, envMapIntensity: 0.44 });
-      } else if (std.name === 'Mat_GraniteCurb') {
-        this.applyPBRSet(std, graniteMasonryPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.55, envMapIntensity: 0.34 });
-      } else if (std.name === 'Mat_BarrierConcrete') {
-        this.applyPBRSet(std, barrierConcretePBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.55, envMapIntensity: 0.34 });
       } else if (std.name === 'Mat_BarrierRail') {
         // Matte-satin galvanized Armco steel (eliminates sky-blue shadow reflection & blinding white grazing bloom!)
         std.color.set('#8f949c');
@@ -2247,17 +1082,9 @@ export class GoldenHourScene {
           envMapIntensity: 0.92,
         });
       } else if (std.name === 'Mat_KerbRed' || std.name === 'Mat_KerbWhite') {
-        std.normalMap = barrierConcretePBR.normalMap;
-        std.normalScale.set(0.28, 0.28);
+        std.normalMap = surfaces.get('concrete').nor;
+        std.normalScale.set(0.3, 0.3);
         std.needsUpdate = true;
-      } else if (std.name === 'Mat_CathedralWall') {
-        this.applyPBRSet(std, cathedralWallPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.20 });
-      } else if (std.name === 'Mat_CityHallOchre') {
-        this.applyPBRSet(std, cityHallWallPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.30 });
-      } else if (std.name === 'Mat_AutumnFoliage') {
-        this.applyPBRSet(std, foliageGreenPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.22, envMapIntensity: 0.52 });
-      } else if (std.name === 'Mat_AutumnFoliageGold') {
-        this.applyPBRSet(std, foliageGoldPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.22, envMapIntensity: 0.52 });
       } else if (std.name === 'Mat_BirchTrunk') {
         this.applyPBRSet(std, birchBarkPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.85 });
       } else if (std.name === 'Mat_LampGlow') {
@@ -2330,7 +1157,17 @@ export class GoldenHourScene {
       }
     });
 
-    this.spawnInstancedProps(propsGltf.scene, 'Prop_Tree', meta.props.trees, true);
+    leafMap.colorSpace = THREE.SRGBColorSpace;
+    for (const t of [leafMap, leafNormal]) {
+      t.flipY = false;
+      t.anisotropy = this.maxAnisotropy;
+    }
+    const birchBark = new THREE.MeshStandardMaterial({ name: 'Mat_BirchTrunk' });
+    this.applyPBRSet(birchBark, birchBarkPBR, { roughness: 1, metalness: 0, normalScale: 0.85 });
+    const brownBark = new THREE.MeshStandardMaterial({ name: 'Mat_Bark' });
+    applySurface(brownBark, surfaces.get('rubble'), { repeat: [1, 0.35], color: '#4a3d31', normal: 1.2, macro: 0, key: 'bark' });
+    this.vegetation = new Vegetation(treesGltf, meta.props.trees, leafMap, leafNormal, birchBark, brownBark, this.snowUniforms);
+    this.scene.add(this.vegetation.group);
     this.spawnInstancedProps(propsGltf.scene, 'Prop_Lamp', meta.props.lamps, false);
     this.spawnInstancedProps(propsGltf.scene, 'Prop_Bollard', meta.props.bollards, false);
 
@@ -2534,6 +1371,21 @@ export class GoldenHourScene {
     return found;
   }
 
+  /** Darken the road along the line the cars actually drive. */
+  setRacingLine(lateral: number[], curvature: number[]): void {
+    if (!this.world) return;
+    this.world.road.uRaceLine.value = makeRaceLineTexture(lateral, curvature);
+    this.world.road.uUseLine.value = 1;
+  }
+
+  /** Asphalt without the street circuit's racing line, for the drift arena. */
+  createArenaAsphalt(): THREE.MeshStandardMaterial {
+    const mat = new THREE.MeshStandardMaterial({ name: 'Mat_ArenaAsphalt' });
+    this.world?.apply(mat);
+    patchMaterialForSnow(mat, this.snowUniforms, SnowKind.Road);
+    return mat;
+  }
+
   setPaint(paint: CarPaint): void {
     if (this.carRig?.paintMat) applyCarPaint(this.carRig.paintMat, paint);
   }
@@ -2550,6 +1402,7 @@ export class GoldenHourScene {
     this.lastEnvTimeSec = timeSec;
 
     this.skyUniforms.uSkyTime.value = timeSec;
+    this.vegetation?.update(timeSec, this.camera.position);
     this.snowfall.update(timeSec, this.camera, this.renderer.domElement.height);
 
     const keyDir = this.keyLightDir;

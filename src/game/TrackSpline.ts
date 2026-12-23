@@ -21,6 +21,8 @@ export interface PropInstanceMeta {
   pos: [number, number, number];
   yaw: number;
   scale: number;
+  /** Tree species (see Vegetation.ts); left to chance when missing. */
+  kind?: number;
 }
 
 export interface TrackMeta {

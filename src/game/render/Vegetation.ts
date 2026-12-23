@@ -49,7 +49,7 @@ function makeLeafMaterial(map: THREE.Texture, normalMap: THREE.Texture, snow: Sn
         transformed.z += (cos(ph * 0.83 + position.y * 0.21) * 0.08 + cos(ph * 4.1 + position.x * 2.1 + position.y * 1.3) * 0.025) * amp;`
       )
       // Vertex colour carries shading data here, not a tint.
-      .replace('#include <color_vertex>', 'vColor = vec3(1.0);');
+      .replace('#include <color_vertex>', 'vColor *= 0.0;\nvColor += 1.0;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform float uSnow;\nvarying float vDepthIn;\nvarying float vTone;')
       .replace(
@@ -94,14 +94,14 @@ function makeLeafMaterial(map: THREE.Texture, normalMap: THREE.Texture, snow: Sn
         /* glsl */ `#include <lights_fragment_end>
         #if NUM_DIR_LIGHTS > 0
           // Low sun shining through the leaves towards the viewer.
-          float through = pow(max(dot(-geometryViewDir, directionalLights[0].direction), 0.0), 3.0) * 0.9
+          float through = pow(max(dot(-geometryViewDir, directionalLights[0].direction), 0.0), 3.0) * 1.3
             + max(dot(-normal, directionalLights[0].direction), 0.0) * 0.35;
           float lit = 1.0;
           #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
             lit = getShadow(directionalShadowMap[0], directionalLightShadows[0].shadowMapSize, directionalLightShadows[0].shadowIntensity, directionalLightShadows[0].shadowBias, directionalLightShadows[0].shadowRadius, vDirectionalShadowCoord[0]);
           #endif
           vec3 leafLight = diffuseColor.rgb * vec3(1.25, 1.15, 0.45) * (uSnow > 0.5 ? 0.15 : 1.0);
-          reflectedLight.directDiffuse += directionalLights[0].color * leafLight * RECIPROCAL_PI * through * lit * mix(0.35, 1.0, vDepthIn);
+          reflectedLight.directDiffuse += directionalLights[0].color * leafLight * RECIPROCAL_PI * through * lit * mix(0.45, 1.0, vDepthIn);
         #endif
         reflectedLight.indirectDiffuse *= vDepthIn;
         reflectedLight.indirectSpecular *= vDepthIn * 0.5;

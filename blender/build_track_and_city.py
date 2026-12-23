@@ -19,10 +19,14 @@ Outputs:
 import json
 import math
 import os
+import sys
 import random
 import bpy
 import bmesh
 from mathutils import Vector, Matrix
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import facades  # noqa: E402
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
@@ -35,6 +39,8 @@ os.makedirs(SCENES_DIR, exist_ok=True)
 os.makedirs(MODELS_DIR, exist_ok=True)
 
 random.seed(42)
+
+ISLAND_HOUSES = []  # (x, y) of cottages and far-bank blocks, kept free of forest
 
 
 def b2t_vec(x, y, z):
@@ -1490,12 +1496,9 @@ def build_city(frames, col_city, gs_clear_zones):
     # -----------------------------------------------------------------------
     # Extrude 317+ Real OpenStreetMap Building Footprints (strictly on dry land!)
     # -----------------------------------------------------------------------
+    # 0 = shaded by the game's facade shader, 1 = flat roofing, 2 = standing-seam sheet metal
     bldg_mats = [
-        make_mat("Mat_Bldg_Ochre", (0.82, 0.66, 0.42), roughness=0.76),
-        make_mat("Mat_Bldg_Terracotta", (0.64, 0.34, 0.24), roughness=0.78),
-        make_mat("Mat_Bldg_Cream", (0.86, 0.82, 0.74), roughness=0.74),
-        make_mat("Mat_Bldg_NordicBlue", (0.44, 0.52, 0.60), roughness=0.70),
-        make_mat("Mat_Bldg_ModernGlass", (0.28, 0.34, 0.42), roughness=0.24, metallic=0.52),
+        make_mat("Mat_Facade", (0.82, 0.72, 0.56), roughness=0.8),
         make_mat("Mat_Bldg_Roof", (0.16, 0.17, 0.19), roughness=0.70),
         make_mat("Mat_Bldg_RoofMetal", (0.22, 0.24, 0.27), roughness=0.46, metallic=0.55),
     ]
@@ -1520,7 +1523,7 @@ def build_city(frames, col_city, gs_clear_zones):
         osm = json.load(fp)
 
     bm_bldg = bmesh.new()
-    uv_layer = bm_bldg.loops.layers.uv.new("UVMap")
+    uv_layer = facades.facade_layers(bm_bldg)[0]
     extruded_count = 0
     skipped_track = 0
     skipped_water = 0
@@ -1576,7 +1579,6 @@ def build_city(frames, col_city, gs_clear_zones):
         else:
             bh = ((b["id"] % 3) + 3) * 3.4  # 3 to 5 floors deterministic
 
-        mat_i = b["id"] % 5
         z0 = gz - 0.5
         z1 = gz + bh
 
@@ -1590,82 +1592,64 @@ def build_city(frames, col_city, gs_clear_zones):
             or (roof_shape != "flat" and bh <= 15.5 and fill_ratio >= 0.76 and (b["id"] % 5 != 0))
         )
         parapet_h = 0.0 if use_pitched else 0.52
+        style = facades.pick_style(b["id"], bh, area, use_pitched)
+        seed = facades.seed_for(b["id"])
 
-        # Build walls + flat/recessed roof cap on isolated temporary bmesh
-        bm_tmp = bmesh.new()
-        uv_tmp = bm_tmp.loops.layers.uv.new("UVMap")
-        bot_v = [bm_tmp.verts.new((px, py, z0)) for px, py in ring]
-        top_v = [bm_tmp.verts.new((px, py, z1 + parapet_h)) for px, py in ring]
+        facades.add_shell(bm_bldg, 0, ring, z0, gz + 0.25, z1, seed, style, parapet=parapet_h, eaves=use_pitched)
 
-        perim = 0.0
-        for i in range(len(ring)):
-            j = (i + 1) % len(ring)
-            seg_len = math.hypot(ring[j][0] - ring[i][0], ring[j][1] - ring[i][1])
-            u0 = perim / 12.0
-            perim += seg_len
-            u1 = perim / 12.0
-            v0 = 0.0
-            v1 = (z1 + parapet_h - z0) / 12.0
-            f = bm_tmp.faces.new((bot_v[i], bot_v[j], top_v[j], top_v[i]))
-            f.material_index = mat_i
-            f.loops[0][uv_tmp].uv = (u0, v0)
-            f.loops[1][uv_tmp].uv = (u1, v0)
-            f.loops[2][uv_tmp].uv = (u1, v1)
-            f.loops[3][uv_tmp].uv = (u0, v1)
-
-        try:
-            f_roof = bm_tmp.faces.new(top_v)
-            f_roof.material_index = 5
-            res_tri = bmesh.ops.triangulate(bm_tmp, faces=[f_roof])
-            for tf in res_tri["faces"]:
-                tf.material_index = 5
+        if not use_pitched:
+            f_roof = bm_bldg.faces.new([bm_bldg.verts.new((px, py, z1)) for px, py in ring])
+            f_roof.material_index = 1
+            for tf in bmesh.ops.triangulate(bm_bldg, faces=[f_roof])["faces"]:
+                tf.material_index = 1
                 for lp in tf.loops:
-                    lp[uv_tmp].uv = (lp.vert.co.x / 8.0, lp.vert.co.y / 8.0)
-        except Exception:
-            pass
+                    lp[uv_layer].uv = (lp.vert.co.x / 8.0, lp.vert.co.y / 8.0)
 
-        # Copy bm_tmp into master bm_bldg
-        v_map = {}
-        for v in bm_tmp.verts:
-            v_map[v.index] = bm_bldg.verts.new(v.co)
-        for f in bm_tmp.faces:
-            try:
-                nf = bm_bldg.faces.new([v_map[v.index] for v in f.verts])
-                nf.material_index = f.material_index
-                for k, loop in enumerate(f.loops):
-                    nf.loops[k][uv_layer].uv = loop[uv_tmp].uv
-            except Exception:
-                pass
-        bm_tmp.free()
-
-        # Add pitched/hipped standing-seam roof OR parapet coping + rooftop chimneys / HVAC boxes
         if use_pitched:
-            rh = min(4.0, max(1.5, obb_lt * 0.34))
-            roof_mat = 6 if (b["id"] % 2 == 0) else 5
-            if roof_shape == "gabled" or (b["id"] % 3 == 0 and obb_ls > obb_lt * 1.35):
-                add_gable_roof_bm(bm_bldg, roof_mat, (obb_cx, obb_cy, z1), (obb_ls + 0.35, obb_lt + 0.35, rh), obb_ang)
+            rh = min(4.6, max(1.8, obb_lt * 0.36))
+            over = 1.0
+            gable = roof_shape == "gabled" or (b["id"] % 3 == 0 and obb_ls > obb_lt * 1.35)
+            roof_box = ((obb_cx, obb_cy, z1), (obb_ls + over, obb_lt + over, rh), obb_ang)
+            ca, sa = math.cos(obb_ang), math.sin(obb_ang)
+
+            def roof_pt(u, v):
+                return obb_cx + u * ca - v * sa, obb_cy + u * sa + v * ca
+
+            if gable:
+                add_gable_roof_bm(bm_bldg, 2, *roof_box)
+                hu, hv = obb_ls * 0.5 + 0.52, obb_lt * 0.5 + 0.2
+                for sgn in (-1.0, 1.0):
+                    p0, p1 = roof_pt(sgn * hu, -sgn * hv), roof_pt(sgn * hu, sgn * hv)
+                    apex = roof_pt(sgn * hu, 0.0)
+                    facades.add_gable_wall(bm_bldg, 0, (*p0, z1 + 0.02), (*p1, z1 + 0.02), (*apex, z1 + rh * 0.93), gz, bh, seed, style)
             else:
-                add_hipped_roof_bm(bm_bldg, roof_mat, (obb_cx, obb_cy, z1), (obb_ls + 0.35, obb_lt + 0.35, rh), obb_ang)
-            # Rooftop brick/metal chimney near the ridge
-            if area > 110.0 and (b["id"] % 2 == 0):
-                ch_off = obb_ls * 0.18 * (1.0 if (b["id"] % 4 == 0) else -1.0)
-                ch_x = obb_cx + math.cos(obb_ang) * ch_off
-                ch_y = obb_cy + math.sin(obb_ang) * ch_off
-                add_box_bm(bm_bldg, 1 if (b["id"] % 4 == 0) else 6, (ch_x, ch_y, z1 + rh * 0.82), (0.95, 0.85, 1.85), obb_ang, uv_scale=4.0)
+                add_hipped_roof_bm(bm_bldg, 2, *roof_box)
+            # Brick chimneys on the ridge and roof windows towards the streets
+            for k in range(1 + (b["id"] % 3 if obb_ls > 16.0 else 0)):
+                off = obb_ls * (0.20 - 0.22 * k) * (1.0 if b["id"] % 2 else -1.0)
+                chx, chy = roof_pt(off, obb_lt * 0.07)
+                facades.add_plain_box(bm_bldg, 0, (chx, chy, z1 + rh * 0.92), (1.15, 0.72, 1.9), obb_ang, seed, facades.STYLE_PLAIN_BRICK)
+                facades.add_plain_box(bm_bldg, 0, (chx, chy, z1 + rh * 0.92 + 1.0), (1.35, 0.92, 0.14), obb_ang, seed, facades.STYLE_TRIM)
+            if obb_lt > 9.0 and b["id"] % 3 != 1:
+                n_d = int((obb_ls - 7.0) / 5.4)
+                hv = (obb_lt + over) * 0.5
+                for side in (-1.0, 1.0):
+                    for k in range(n_d):
+                        u = (k - (n_d - 1) * 0.5) * 5.4
+                        inset = 0.26
+                        dx, dy = roof_pt(u, side * hv * (1.0 - inset))
+                        facades.add_dormer(bm_bldg, 0, 2, (dx, dy, z1 + rh * inset - 0.1), (-side * sa, side * ca), 1.45, 1.15, 2.6, seed)
             pitched_count += 1
-        else:
-            # Flat/parapet modern Oulu roof: add rooftop mechanical penthouse / HVAC boxes safely inside polygon
-            roof_top = z1 + parapet_h
-            if area > 160.0 and point_in_poly_2d(cx, cy, ring):
-                hvac_w = min(6.2, max(2.4, obb_ls * 0.22))
-                hvac_d = min(4.0, max(1.8, obb_lt * 0.22))
-                hvac_h = 1.6 + (b["id"] % 3) * 0.45
-                add_box_bm(bm_bldg, 6, (cx, cy, roof_top + hvac_h * 0.5), (hvac_w, hvac_d, hvac_h), obb_ang, uv_scale=4.0)
-                if area > 420.0:
-                    sx2 = cx + math.cos(obb_ang) * (hvac_w * 0.75)
-                    sy2 = cy + math.sin(obb_ang) * (hvac_w * 0.75)
-                    if point_in_poly_2d(sx2, sy2, ring):
-                        add_box_bm(bm_bldg, 5, (sx2, sy2, roof_top + 0.65), (1.8, 1.5, 1.3), obb_ang, uv_scale=4.0)
+        elif area > 160.0 and point_in_poly_2d(cx, cy, ring):
+            hvac_w = min(6.2, max(2.4, obb_ls * 0.22))
+            hvac_d = min(4.0, max(1.8, obb_lt * 0.22))
+            hvac_h = 1.9 + (b["id"] % 3) * 0.45
+            add_box_bm(bm_bldg, 2, (cx, cy, z1 + hvac_h * 0.5), (hvac_w, hvac_d, hvac_h), obb_ang, uv_scale=4.0)
+            for k in range(3 if area > 420.0 else 1):
+                off = hvac_w * (0.85 + 0.42 * k) * (1.0 if k % 2 else -1.0)
+                sx2, sy2 = cx + math.cos(obb_ang) * off, cy + math.sin(obb_ang) * off
+                if point_in_poly_2d(sx2, sy2, ring):
+                    facades.add_plain_box(bm_bldg, 0, (sx2, sy2, z1 + 0.75), (1.1, 1.0, 1.5), obb_ang, seed, facades.STYLE_TRIM)
 
         extruded_count += 1
 
@@ -1688,9 +1672,18 @@ def build_city(frames, col_city, gs_clear_zones):
         (-598, 238, 15.0,  9.5, 5.6, 0, -18),
     ]
     for px, py, w, d, h, mi, ang_d in pikisaari_houses:
+        ISLAND_HOUSES.append((px, py))
         z_base = 2.1
-        add_box_bm(bm_bldg, mi, (px, py, z_base + h * 0.5), (w, d, h), math.radians(ang_d), uv_scale=12.0)
-        add_gable_roof_bm(bm_bldg, 6 if mi != 1 else 5, (px, py, z_base + h), (w + 0.8, d + 0.8, 3.2), math.radians(ang_d))
+        ang = math.radians(ang_d)
+        seed = {0: 0.93, 1: 0.90, 2: 0.86}[mi]  # tar-red and pale yellow cottages (see WOOD colours in Facade.ts)
+        facades.add_shell(bm_bldg, 0, facades.box_ring(px, py, w, d, ang), z_base - 0.4, z_base, z_base + h, seed, facades.STYLE_WOOD, eaves=True)
+        add_gable_roof_bm(bm_bldg, 2, (px, py, z_base + h), (w + 1.0, d + 1.0, 3.4), ang)
+        for sgn in (-1.0, 1.0):
+            c, sn = math.cos(ang), math.sin(ang)
+            pt = lambda u, v: (px + u * c - v * sn, py + u * sn + v * c)  # noqa: E731
+            hu = w * 0.5 + 0.52
+            facades.add_gable_wall(bm_bldg, 0, (*pt(sgn * hu, -sgn * (d * 0.5 + 0.2)), z_base + h), (*pt(sgn * hu, sgn * (d * 0.5 + 0.2)), z_base + h), (*pt(sgn * hu, 0.0), z_base + h + 3.2), z_base, h, seed, facades.STYLE_WOOD)
+        facades.add_plain_box(bm_bldg, 0, (px, py, z_base + h + 3.3), (0.9, 0.7, 1.6), ang, seed, facades.STYLE_PLAIN_BRICK)
 
     # 2) Tuira / Raatti North Shore Riverfront Skyline Blocks (fixes barren green oval in 03b & 08a!)
     tuira_blocks = [
@@ -1712,11 +1705,16 @@ def build_city(frames, col_city, gs_clear_zones):
     ]
     for tx, ty, tw, td, th, mi, ang_d in tuira_blocks:
         z_base = 2.6
-        add_box_bm(bm_bldg, mi, (tx, ty, z_base + th * 0.5), (tw, td, th), math.radians(ang_d), uv_scale=12.0)
-        if th < 17.5:
-            add_hipped_roof_bm(bm_bldg, 6, (tx, ty, z_base + th), (tw + 0.5, td + 0.5, 2.8), math.radians(ang_d))
+        ISLAND_HOUSES.extend([(tx - tw * 0.3, ty), (tx + tw * 0.3, ty)])
+        ang = math.radians(ang_d)
+        pitched = th < 17.5
+        style = [facades.STYLE_PLASTER, facades.STYLE_BRICK, facades.STYLE_PLASTER, facades.STYLE_BRICK, facades.STYLE_MODERN][mi]
+        seed = facades.seed_for(int(tx) + 911)
+        facades.add_shell(bm_bldg, 0, facades.box_ring(tx, ty, tw, td, ang), z_base - 0.4, z_base, z_base + th, seed, style, parapet=0.0 if pitched else 0.5, eaves=pitched)
+        if pitched:
+            add_hipped_roof_bm(bm_bldg, 2, (tx, ty, z_base + th), (tw + 1.0, td + 1.0, 3.2), ang)
         else:
-            add_box_bm(bm_bldg, 5, (tx, ty, z_base + th + 0.35), (tw + 0.3, td + 0.3, 0.7), math.radians(ang_d), uv_scale=8.0)
+            add_box_bm(bm_bldg, 1, (tx, ty, z_base + th - 0.1), (tw - 0.3, td - 0.3, 0.2), ang, uv_scale=8.0)
 
     # 3) Contextual Nordic Architectural Infill in sparse Pokkitörmä & West City Hall & South Rotuaari pockets (03a, 05b, 08a!)
     # Every infill building verified > 13m clear of track & all hero landmarks!
@@ -1743,12 +1741,12 @@ def build_city(frames, col_city, gs_clear_zones):
             continue
         idx_in, _ = nearest_frame(ix, iy, frames)
         gz_in = frames[idx_in]["pos"].z - 0.15
-        # Dark granite foundation plinth raising ground-floor windows cleanly above racing barriers (03a!)
-        plinth_h = 1.45
-        add_box_bm(bm_bldg, 5, (ix, iy, gz_in + plinth_h * 0.5 - 0.35), (iw + 0.35, idp + 0.35, plinth_h + 0.70), math.radians(ang_d), uv_scale=6.0)
-        z_wall = gz_in + plinth_h - 0.35
-        add_box_bm(bm_bldg, mi, (ix, iy, z_wall + ih * 0.5), (iw, idp, ih), math.radians(ang_d), uv_scale=12.0)
-        add_hipped_roof_bm(bm_bldg, 6 if mi % 2 == 0 else 5, (ix, iy, z_wall + ih), (iw + 0.5, idp + 0.5, 3.0), math.radians(ang_d))
+        ang = math.radians(ang_d)
+        seed = facades.seed_for(int(ix * 7 + iy) + 5000)
+        style = facades.STYLE_WOOD if ih < 10.0 else (facades.STYLE_BRICK if mi in (1, 3) else facades.STYLE_PLASTER)
+        z_wall = gz_in + 1.0
+        facades.add_shell(bm_bldg, 0, facades.box_ring(ix, iy, iw, idp, ang), gz_in - 0.7, gz_in + 0.2, z_wall + ih, seed, style, eaves=True)
+        add_hipped_roof_bm(bm_bldg, 2, (ix, iy, z_wall + ih), (iw + 1.0, idp + 1.0, 3.4), ang)
         bldg_bboxes.append((ix - iw * 0.55 - 1.5, ix + iw * 0.55 + 1.5, iy - idp * 0.55 - 1.5, iy + idp * 0.55 + 1.5))
 
     create_mesh_obj("City_BuildingBlocks", bm_bldg, col_city, bldg_mats)
@@ -2013,15 +2011,40 @@ def build_props_and_placements(frames, total_len, col_props, bldg_bboxes, gs_cle
         ty = 668.0 + random.uniform(-12.0, 32.0)
         island_xy.append((tx, ty))
 
-    for tx, ty in island_xy:
+    # Dense mixed forest on the islands and the far bank: spruce behind, birch at the water's edge.
+    forest = random.Random(20261223)
+    first_forest = len(island_xy)
+    for (fx, fy, frx, fry, frot), count in (
+        ((-604.0, 300.0, 112.0, 78.0, -18.0), 150),
+        ((-168.0, 456.0, 52.0, 38.0, -20.0), 26),
+        ((-45.0, 742.0, 420.0, 74.0, -4.0), 250),
+    ):
+        ca_f, sa_f = math.cos(math.radians(frot)), math.sin(math.radians(frot))
+        for _ in range(count):
+            r_f, a_f = math.sqrt(forest.random()), forest.uniform(0, math.tau)
+            u_f, v_f = r_f * frx * math.cos(a_f), r_f * fry * math.sin(a_f)
+            tx, ty = fx + u_f * ca_f - v_f * sa_f, fy + u_f * sa_f + v_f * ca_f
+            if -74.0 <= tx <= -38.0 and ty > 600.0:
+                continue
+            if any(math.hypot(tx - hx, ty - hy) < 13.5 for hx, hy in ISLAND_HOUSES):
+                continue
+            if math.hypot(tx + 160.0, ty - 460.0) < 22.0:
+                continue
+            island_xy.append((tx, ty))
+
+    for k_i, (tx, ty) in enumerate(island_xy):
         tz = sample_ground_z(tx, ty, None)
         if tz is None or tz < 0.35:
             continue
-        trees.append({
-            "pos": b2t_vec(tx, ty, tz),
-            "yaw": round(random.uniform(0, math.tau), 3),
-            "scale": round(random.uniform(1.05, 1.65), 3),
-        })
+        tree = {"pos": b2t_vec(tx, ty, tz)}
+        if k_i < first_forest:
+            tree["yaw"] = round(random.uniform(0, math.tau), 3)
+            tree["scale"] = round(random.uniform(1.05, 1.65), 3)
+        else:
+            tree["yaw"] = round(forest.uniform(0, math.tau), 3)
+            tree["scale"] = round(forest.uniform(0.9, 1.75), 3)
+            tree["kind"] = 4 if forest.random() < 0.62 else forest.choice((0, 1))
+        trees.append(tree)
 
     # Maritime quay mooring bollards aligned precisely along the Torinranta granite seawall coping
     shore_dir = Vector((0.5345, 0.8452, 0.0))
