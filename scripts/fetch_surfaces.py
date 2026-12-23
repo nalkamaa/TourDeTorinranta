@@ -49,6 +49,17 @@ def fetch(url, name):
     return path
 
 
+def level_normals(img):
+    """Take out the slow tilt across a scan. In the low sun even 1 % shows up as a stripe on every repeat."""
+    n = img.astype(np.float32)
+    size = n.shape[0]
+    tiled = np.tile(n[:, :, 1:], (3, 3, 1))
+    slow = cv2.GaussianBlur(cv2.resize(tiled, None, fx=0.125, fy=0.125, interpolation=cv2.INTER_AREA), (0, 0), size / 8 / 10)
+    slow = cv2.resize(slow, (size * 3, size * 3), interpolation=cv2.INTER_LINEAR)[size:2 * size, size:2 * size]
+    n[:, :, 1:] += 127.5 - slow
+    return np.clip(n + 0.5, 0, 255).astype(np.uint8)
+
+
 def surface(name, asset, size):
     base = f"https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/{asset}/{asset}"
     for suffix, tags, quality in (("col", ("diff", "col", "diffuse"), 84), ("nor", ("nor_gl",), 88), ("arm", ("arm",), 80)):
@@ -63,6 +74,8 @@ def surface(name, asset, size):
         img = cv2.imread(path, cv2.IMREAD_COLOR)
         if img.shape[0] != size:
             img = cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA)
+        if suffix == "nor":
+            img = level_normals(img)
         cv2.imwrite(os.path.join(OUT, f"{name}_{suffix}.webp"), img, [cv2.IMWRITE_WEBP_QUALITY, quality])
 
 

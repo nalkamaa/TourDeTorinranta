@@ -81,7 +81,7 @@ export function poolLightWeight(dist: number, nextUnlitDist: number, blendMeters
 }
 
 /** Car lamp positions in the 911 GT3 body frame (front is -Z), measured from porsche_911.glb. */
-const HEADLIGHT_LOCAL = [new THREE.Vector3(-0.62, 0.66, -1.9), new THREE.Vector3(0.62, 0.66, -1.9)];
+const HEADLIGHT_LOCAL = [new THREE.Vector3(-0.665, 0.735, -1.8), new THREE.Vector3(0.665, 0.735, -1.8)];
 const TAILLIGHT_LOCAL = [new THREE.Vector3(-0.72, 0.78, 2.22), new THREE.Vector3(0.72, 0.78, 2.22)];
 const HEADLIGHT_SOURCE_LOCAL = new THREE.Vector3(0, 0.66, -1.9);
 
@@ -483,7 +483,9 @@ export class NightLights {
             // Far lamps shrink to small sparkling points instead of vanishing.
             gl_PointSize = clamp(px, 2.5, 220.0);
             float sizeComp = clamp(px / 2.5, 0.25, 1.0);
-            vColor = aColor * facing * sizeComp;
+            // Up close you look into the lens itself; the glare is for lamps further away.
+            float nearLens = aSize < 2.0 ? mix(1.0, 0.16, smoothstep(30.0, 170.0, px)) : 1.0;
+            vColor = aColor * facing * sizeComp * nearLens;
           }
         `,
         fragmentShader: `

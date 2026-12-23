@@ -374,7 +374,7 @@ export class GoldenHourScene {
   private applyTimeOfDayOverrides(): void {
     const night = this.nightMode;
     if (this.playerHeadLight) this.playerHeadLight.visible = !night;
-    for (const mat of this.headlightMats) mat.emissiveIntensity = night ? 7.0 : 2.6;
+    for (const mat of this.headlightMats) mat.emissiveIntensity = night ? 4.2 : 2.6;
     const post = this.post.settings;
     post.bloomStrength = night ? 0.16 : 0.10;
     post.bloomThreshold = night ? 0.98 : 1.3;

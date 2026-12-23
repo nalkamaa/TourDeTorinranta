@@ -499,6 +499,44 @@ def build_track(frames, total_len, col_track):
 
     n = len(frames)
 
+    def between(i, t):
+        """Position and right vector a fraction t past frame i, on the smooth centre line."""
+        p0, p1, p2, p3 = (frames[(i + k) % n]["pos"] for k in (-1, 0, 1, 2))
+        pos = 0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (3 * p1 - p0 - 3 * p2 + p3) * t ** 3)
+        return pos, frames[i]["right"].lerp(frames[(i + 1) % n]["right"], t).normalized()
+
+    def build_road(name, offsets_and_z, mat, uv_scale_v, substeps=4):
+        """The asphalt. Its middle follows the smooth centre line, so tyre marks have no elbows in bends;
+        the outer edges stay straight between frames to meet the kerbstones."""
+        bm = bmesh.new()
+        uv_layer = bm.loops.layers.uv.new("UVMap")
+        cols = len(offsets_and_z)
+        rings = []
+        for i in range(n):
+            f0, f1 = frames[i], frames[(i + 1) % n]
+            s1 = f1["s"] if i + 1 < n else total_len
+            for k in range(substeps):
+                t = k / substeps
+                pos, right = between(i, t)
+                row = []
+                for c, (lat, dz) in enumerate(offsets_and_z):
+                    if c in (0, cols - 1):
+                        q = (f0["pos"] + f0["right"] * lat).lerp(f1["pos"] + f1["right"] * lat, t)
+                    else:
+                        q = pos + right * lat
+                    row.append(bm.verts.new((q.x, q.y, f0["pos"].z * (1 - t) + f1["pos"].z * t + dz)))
+                rings.append((row, f0["s"] * (1 - t) + s1 * t))
+        for i, (r0, s0) in enumerate(rings):
+            r1, s1 = rings[(i + 1) % len(rings)]
+            if i + 1 == len(rings):
+                s1 = total_len
+            for c in range(cols - 1):
+                face = bm.faces.new((r0[c], r0[c + 1], r1[c + 1], r1[c]))
+                u0, u1 = c / (cols - 1), (c + 1) / (cols - 1)
+                for lp, uv in zip(face.loops, ((u0, s0), (u1, s0), (u1, s1), (u0, s1))):
+                    lp[uv_layer].uv = (uv[0], uv[1] * uv_scale_v)
+        return create_mesh_obj(name, bm, col_track, mat, smooth=True)
+
     def build_ribbon(name, offsets_and_z, mat, uv_scale_v=0.08, uv_scale_u=None, smooth=True):
         bm = bmesh.new()
         uv_layer = bm.loops.layers.uv.new("UVMap")
@@ -542,10 +580,10 @@ def build_track(frames, total_len, col_track):
         return create_mesh_obj(name, bm, col_track, mat, smooth=smooth)
 
     # Crowned 12m road asphalt ribbon (smooth camber profile)
-    build_ribbon(
+    build_road(
         "Track_Asphalt",
         [(-half_w, 0.0), (-half_w * 0.5, 0.022), (0.0, 0.032), (half_w * 0.5, 0.022), (half_w, 0.0)],
-        mat_asphalt, uv_scale_v=0.10, smooth=True,
+        mat_asphalt, uv_scale_v=0.10,
     )
 
     # Beveled Nordic granite curbstone profiles on left & right road edges
@@ -598,14 +636,15 @@ def build_track(frames, total_len, col_track):
             idx1 = (i + j + 1) % n
             if idx0 in dash_exclude or idx1 in dash_exclude:
                 continue
-            f0, f1 = frames[idx0], frames[idx1]
-            pts = [
-                f0["pos"] + f0["right"] * -0.09 + Vector((0, 0, 0.038)),
-                f0["pos"] + f0["right"] * 0.09 + Vector((0, 0, 0.038)),
-                f1["pos"] + f1["right"] * 0.09 + Vector((0, 0, 0.038)),
-                f1["pos"] + f1["right"] * -0.09 + Vector((0, 0, 0.038)),
-            ]
-            bm_dash.faces.new([bm_dash.verts.new(p) for p in pts])
+            # The frames are ~4 m apart: curve the paint between them, or a dash in a bend has an elbow.
+            substeps = 4
+            rows = []
+            for s_i in range(substeps + 1):
+                pos, right = between(idx0, s_i / substeps)
+                pos.z = frames[idx0]["pos"].z + (frames[idx1]["pos"].z - frames[idx0]["pos"].z) * s_i / substeps
+                rows.append([pos + right * o + Vector((0, 0, 0.038)) for o in (-0.09, 0.09)])
+            for r0, r1 in zip(rows, rows[1:]):
+                bm_dash.faces.new([bm_dash.verts.new(p) for p in (r0[0], r0[1], r1[1], r1[0])])
     create_mesh_obj("Track_CenterDash", bm_dash, col_track, mat_line)
 
     # Painted white zebra crosswalk strips before major turns & intersections
