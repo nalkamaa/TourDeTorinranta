@@ -75,7 +75,7 @@ function makeLeafMaterial(map: THREE.Texture, normalMap: THREE.Texture, snow: Sn
       .replace(
         '#include <normal_fragment_begin>',
         // The crown normal is the same seen from either side of a card.
-        '#include <normal_fragment_begin>\n        normal = normalize(vNormal);\n        nonPerturbedNormal = normal;'
+        '#include <normal_fragment_begin>\n        normal = normalize(vNormal);\n        nonPerturbedNormal = normal;\n        tbn[2] = normal;'
       )
       .replace(
         '#include <normal_fragment_maps>',

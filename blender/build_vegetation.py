@@ -207,31 +207,31 @@ def build_twig(kind, bare, rng):
 
     if kind == "birch":
         greens = [srgb("#7d8f2f"), srgb("#93a03a"), srgb("#5f7d2b"), srgb("#a8a53a"), srgb("#6f8a32"), srgb("#c0a035")]
-        n_main, leaf_len, leaf_w = 6, 0.036, 0.029
+        n_main, leaf_len, leaf_w = 4, 0.062, 0.048
     else:
         greens = [srgb("#4e6b26"), srgb("#5d7a2c"), srgb("#426021"), srgb("#6e8431"), srgb("#80893a")]
-        n_main, leaf_len, leaf_w = 5, 0.048, 0.044
+        n_main, leaf_len, leaf_w = 4, 0.082, 0.074
 
     twigs = []
     for m in range(n_main):
         if kind == "birch":
             x0 = rng.uniform(-0.06, 0.06)
             sweep = (m / (n_main - 1) - 0.5) * 0.62 + rng.uniform(-0.06, 0.06)
-            ln = rng.uniform(0.80, 0.96)
+            ln = rng.uniform(0.55, 0.96)
             pts = [Vector((x0 + sweep * (1 - (1 - t) ** 2.2), 0.49 - ln * t, rng.uniform(-0.05, 0.05) + 0.10 * math.sin(m * 2.1) * t)) for t in np.linspace(0, 1, 9)]
         else:
             ang = (m / (n_main - 1) - 0.5) * 0.98 + rng.uniform(-0.1, 0.1)
-            ln = rng.uniform(0.74, 0.90)
+            ln = rng.uniform(0.55, 0.90)
             pts = [Vector((math.sin(ang) * ln * t, -0.48 + math.cos(ang) * ln * t - 0.10 * t * t * abs(ang), rng.uniform(-0.04, 0.04) + 0.08 * math.sin(m * 1.9) * t)) for t in np.linspace(0, 1, 9)]
         twigs.append((pts, 0.0065))
         for k in range(1, 8):
             for sg in (-1, 1):
-                if rng.random() < 0.12:
+                if rng.random() < 0.30:
                     continue
                 a = pts[k]
                 d = (pts[k + 1] - pts[k - 1]).normalized() if k < 8 else (pts[k] - pts[k - 1]).normalized()
                 side = Vector((-d.y, d.x, 0)) * sg
-                sl = rng.uniform(0.10, 0.24) * (1.1 - 0.5 * k / 8)
+                sl = rng.uniform(0.08, 0.30) * (1.1 - 0.5 * k / 8)
                 sag = Vector((0, -0.5 if kind == "birch" else 0.1, 0))
                 v = (d * 0.9 + side * rng.uniform(0.5, 1.0) + sag * 0.6 + Vector((0, 0, rng.uniform(-0.5, 0.5)))).normalized()
                 sub = [a + v * sl * t + sag * 0.10 * sl * t * t for t in np.linspace(0, 1, 5)]
@@ -255,7 +255,7 @@ def build_twig(kind, bare, rng):
 
     for pts, r in twigs:
         for i in range(1, len(pts)):
-            for _ in range(6 if kind == "birch" else 6):
+            for _ in range(2 if rng.random() < 0.55 else 1):
                 a = pts[i].lerp(pts[i - 1], rng.random())
                 d = (pts[i] - pts[i - 1]).normalized()
                 v = (d * 0.6 + Vector((rng.uniform(-1, 1), rng.uniform(-0.9, 0.5), rng.uniform(-0.5, 0.5)))).normalized()
@@ -436,7 +436,7 @@ def make_broadleaf(kind_i, seed, lod, mats):
         i = min(int(x), len(pts) - 2)
         return pts[i].lerp(pts[i + 1], x - i), (pts[i + 1] - pts[i]).normalized()
 
-    n_limb = 24 if birch else 17
+    n_limb = 26 if birch else 24
     ang = rng.uniform(0, math.tau)
     for k in range(n_limb):
         f = (0.24 if birch else 0.21) + 0.74 * (k / (n_limb - 1)) ** 0.92
@@ -457,7 +457,7 @@ def make_broadleaf(kind_i, seed, lod, mats):
         sw = [0.25 + 0.5 * i / 5 for i in range(6)]
         if lod == 0 or k % 2 == 0:
             t.tube(limb, [max(0.010, r0 * (1 - 0.82 * i / 5)) for i in range(6)], 5 if lod == 0 else 3, sw)
-        n_sub = 7 if birch else 8
+        n_sub = 8 if birch else 9
         for j in range(n_sub):
             g = 0.24 + 0.76 * j / (n_sub - 1)
             q, ld = along(limb, g)
@@ -466,16 +466,18 @@ def make_broadleaf(kind_i, seed, lod, mats):
             sub = bend(q, sd, sl, 3, rng, 0.16, Vector((0, 0, -0.55 if birch else 0.0)))
             if lod == 0:
                 t.tube(sub, [max(0.006, r0 * 0.30 * (1 - 0.7 * i / 3)) for i in range(4)], 3, [0.5, 0.6, 0.7, 0.8])
-            tips.append((sub[-1], (sub[-1] - sub[-2]).normalized(), 0.8))
-            tips.append((sub[1], (sub[2] - sub[1]).normalized(), 0.65))
+            for a, b, w in ((2, 3, 0.8), (1, 2, 0.65), (0, 1, 0.6)):
+                for _ in range(2):
+                    m = sub[a].lerp(sub[b], rng.random()) + Vector((rng.gauss(0, 0.13), rng.gauss(0, 0.13), rng.gauss(0, 0.13)))
+                    tips.append((m, (sub[b] - sub[a]).normalized(), w))
     top = trunk[-1]
-    for _ in range(5):
-        tips.append((top, Vector((rng.gauss(0, 0.6), rng.gauss(0, 0.6), 0.6)).normalized(), 0.8))
+    for _ in range(12):
+        tips.append((top - Vector((0, 0, rng.random() * 0.9)), Vector((rng.gauss(0, 0.6), rng.gauss(0, 0.6), 0.6)).normalized(), 0.8))
 
-    keep = 1.0 if lod == 0 else (0.30 if birch else 0.30)
-    size = 1.18 if birch else 1.30
+    keep = 1.0 if lod == 0 else 0.17
+    size = 0.80 if birch else 0.78
     if lod:
-        size *= 1.75
+        size *= 2.0
     zs = [p.z for p, _, _ in tips]
     zmin, zmax = min(zs), max(zs)
     rmax = max(math.hypot(p.x, p.y) for p, _, _ in tips)
