@@ -63,7 +63,7 @@ function makeLeafMaterial(map: THREE.Texture, normalMap: THREE.Texture, snow: Sn
         vec2 leafDy = dFdy(vMapUv) * vec2(1536.0, 1024.0);
         float leafLod = max(0.0, 0.5 * log2(max(dot(leafDx, leafDx), dot(leafDy, leafDy))));
         bool spruce = vMapUv.x > 0.6667;
-        if (uSnow < 0.5 || spruce) leafTex.a = min(1.0, leafTex.a * (1.0 + leafLod * 0.28));
+        if (uSnow < 0.5 || spruce) leafTex.a = min(1.0, leafTex.a * (1.0 + leafLod * 0.16));
         diffuseColor *= leafTex;
         if (uSnow < 0.5 || spruce) {
           // Each tree has turned a little more or less towards autumn.
