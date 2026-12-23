@@ -24,29 +24,31 @@ def srgb(h):
 # ---------------------------------------------------------------------------------------------------------
 # People
 # ---------------------------------------------------------------------------------------------------------
-SKIN = ["#d8a582", "#c98f6b", "#e2b697", "#8a5a3c"]
-HAIR = ["#3b2a1d", "#7a5a34", "#b08a4e", "#20180f", "#8d8a86"]
+# Marker colours: the game dresses every person separately (see StreetLife.ts).
+SKIN, COAT, LEGS, HAIR, SHOES = "#ffffff", "#ff00ff", "#00ffff", "#ffff00", "#000000"
 
 
-def person_parts(pose, coat, legs, hair, skin, hat, slim, hood):
+def person_parts(pose, slim, hood):
     """List of (a, b, radius a, radius b, width factor, colour)."""
     k = 0.92 if slim else 1.0
+    coat, legs, skin, hair = COAT, LEGS, SKIN, HAIR
     out = []
     seated = pose == "sit" or pose == "sitcheer"
     hip = 0.10 if seated else 0.90
     for s in (-1, 1):
         x = 0.088 * s
         if seated:
-            out += [((x, 0.02, hip), (x * 1.3, 0.40, hip + 0.02), 0.082, 0.062, 1, legs), ((x * 1.3, 0.41, hip), (x * 1.3, 0.38, hip - 0.40), 0.058, 0.045, 1, legs), ((x * 1.3, 0.38, hip - 0.43), (x * 1.35, 0.52, hip - 0.44), 0.044, 0.036, 1, "#2a2522")]
+            out += [((x, 0.02, hip), (x * 1.3, 0.40, hip + 0.02), 0.082, 0.062, 1, legs), ((x * 1.3, 0.41, hip), (x * 1.3, 0.38, hip - 0.40), 0.058, 0.045, 1, legs), ((x * 1.3, 0.38, hip - 0.43), (x * 1.35, 0.52, hip - 0.44), 0.044, 0.036, 1, SHOES)]
         else:
             st = 0.03 * s
-            out += [((x, 0, hip), (x * 1.15, st, 0.48), 0.088, 0.060, 1, legs), ((x * 1.15, st, 0.48), (x * 1.2, st - 0.02, 0.09), 0.058, 0.046, 1, legs), ((x * 1.2, st - 0.03, 0.05), (x * 1.35, st + 0.13, 0.04), 0.047, 0.038, 1, "#2a2522")]
+            out += [((x, 0, hip), (x * 1.15, st, 0.48), 0.088, 0.060, 1, legs), ((x * 1.15, st, 0.48), (x * 1.2, st - 0.02, 0.09), 0.058, 0.046, 1, legs), ((x * 1.2, st - 0.03, 0.05), (x * 1.35, st + 0.13, 0.04), 0.047, 0.038, 1, SHOES)]
     sh = hip + 0.50
-    out.append(((0, 0, hip + 0.02), (0, 0, sh - 0.06), 0.128 * k, 0.138 * k, 1.28, coat))
+    out.append(((0, 0, hip + 0.02), (0, 0, sh - 0.06), 0.142 * k, 0.136 * k, 1.26, coat))
+    out.append(((-0.13 * k, 0, sh - 0.045), (0.13 * k, 0, sh - 0.045), 0.066, 0.066, 1, coat))
     out.append(((0, 0.0, sh + 0.02), (0, 0.01, sh + 0.10), 0.062, 0.052, 1, coat if hood else skin))
     head = sh + 0.215
     out.append(((0, 0.012, head - 0.02), (0, 0.006, head + 0.035), 0.083, 0.090, 0.92, skin))
-    out.append(((0, -0.022, head + 0.028), (0, -0.018, head + 0.050), 0.094, 0.090, 0.96, hat or hair))
+    out.append(((0, -0.022, head + 0.028), (0, -0.018, head + 0.050), 0.094, 0.090, 0.96, hair))
     for s in (-1, 1):
         a = (0.185 * s * k, 0, sh - 0.03)
         up = pose in ("cheer", "sitcheer") or (pose == "wave" and s > 0)
@@ -85,14 +87,15 @@ def capsules(p, parts):
 
 
 def vertex_coloured(name, v, t, colours, mat, normals):
+    """colours: one per corner (faces x 3 x 3)."""
     me = bpy.data.meshes.new(name)
     me.from_pydata([tuple(p) for p in v], [], [tuple(int(i) for i in q) for q in t])
     me.materials.append(mat)
     layer = me.color_attributes.new("Col", "BYTE_COLOR", "CORNER")
     for poly, c in zip(me.polygons, colours):
         poly.use_smooth = True
-        for li in poly.loop_indices:
-            layer.data[li].color_srgb = (*c, 1.0)
+        for li, k in zip(poly.loop_indices, c):
+            layer.data[li].color_srgb = (*k, 1.0)
     me.normals_split_custom_set([tuple(normals[i]) for q in t for i in q])
     return bpy.data.objects.new(name, me)
 
@@ -120,23 +123,33 @@ def build_person(name, mat, target, **kw):
     fn = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
     if (fn * nrm[t[:, 0]]).sum() < 0:
         t = t[:, ::-1]
-    return vertex_coloured(name, v, t, [srgb(parts[i][5]) for i in who], mat, nrm)
+    # Garments keep hard borders; the hairline is blended vertex by vertex.
+    col = np.repeat(np.array([srgb(parts[i][5]) for i in who])[:, None, :], 3, axis=1)
+    seated = kw["pose"] in ("sit", "sitcheer")
+    head = (0.10 if seated else 0.90) + 0.50 + 0.215
+    p = v[t]
+    line = p[..., 2] - (head + 0.018 + 0.42 * p[..., 1])
+    line = np.where(p[..., 1] < -0.045, p[..., 2] - (head - 0.055), line)
+    on_head = (p[..., 2] > head - 0.07) & (np.abs(p[..., 0]) < 0.125) & (np.abs(p[..., 1]) < 0.16)
+    k = np.clip(line / 0.02 + 0.5, 0, 1)[..., None]
+    col = np.where(on_head[..., None], np.array(srgb(SKIN)) * (1 - k) + np.array(srgb(HAIR)) * k, col)
+    return vertex_coloured(name, v, t, col, mat, nrm)
 
 
 PEOPLE = [
     # standing
-    dict(pose="cheer", coat="#a8322a", legs="#2b3444", hair=HAIR[0], skin=SKIN[0], hat=None, slim=False, hood=True),
-    dict(pose="pockets", coat="#2f4058", legs="#3a3632", hair=HAIR[2], skin=SKIN[2], hat="#26282c", slim=False, hood=True),
-    dict(pose="phone", coat="#c8b48c", legs="#2a3140", hair=HAIR[1], skin=SKIN[0], hat=None, slim=True, hood=False),
-    dict(pose="stand", coat="#3f5a43", legs="#4a4238", hair=HAIR[4], skin=SKIN[2], hat="#6a3c2a", slim=False, hood=True),
-    dict(pose="wave", coat="#d8d2c4", legs="#30343c", hair=HAIR[3], skin=SKIN[3], hat=None, slim=True, hood=False),
-    dict(pose="stand", coat="#d58a2c", legs="#26303c", hair=HAIR[2], skin=SKIN[1], hat=None, slim=True, hood=True),
+    dict(pose="cheer", slim=False, hood=True),
+    dict(pose="pockets", slim=False, hood=True),
+    dict(pose="phone", slim=True, hood=False),
+    dict(pose="stand", slim=False, hood=True),
+    dict(pose="wave", slim=True, hood=False),
+    dict(pose="stand", slim=True, hood=True),
     # seated (origin = seat)
-    dict(pose="sit", coat="#7a2f3a", legs="#2b3444", hair=HAIR[1], skin=SKIN[0], hat=None, slim=False, hood=True),
-    dict(pose="sitcheer", coat="#355a78", legs="#3c362f", hair=HAIR[0], skin=SKIN[1], hat="#b8352a", slim=False, hood=True),
-    dict(pose="sit", coat="#b9b2a2", legs="#2c2f36", hair=HAIR[4], skin=SKIN[2], hat="#2a3b52", slim=True, hood=False),
-    dict(pose="sit", coat="#4a4d3a", legs="#51463a", hair=HAIR[3], skin=SKIN[3], hat=None, slim=False, hood=True),
-    dict(pose="sitcheer", coat="#cf9a35", legs="#28303c", hair=HAIR[2], skin=SKIN[0], hat=None, slim=True, hood=False),
+    dict(pose="sit", slim=False, hood=True),
+    dict(pose="sitcheer", slim=False, hood=True),
+    dict(pose="sit", slim=True, hood=False),
+    dict(pose="sit", slim=False, hood=True),
+    dict(pose="sitcheer", slim=True, hood=False),
 ]
 STANDING, SEATED = range(0, 6), range(6, 11)
 
@@ -338,7 +351,7 @@ def build_models(col, make_mat):
     boat_dark = make_mat("Mat_BoatDark", (0.05, 0.08, 0.14), roughness=0.4)
     banner = make_mat("Mat_LifeBanner", (0.6, 0.1, 0.08), roughness=0.8)
     canvases = [make_mat(f"Mat_Canvas{i}", c, roughness=0.88) for i, c in enumerate([(0.74, 0.71, 0.64), (0.68, 0.17, 0.05), (0.10, 0.20, 0.34), (0.62, 0.42, 0.10)])]
-    out = [build_person(f"Life_Person{i}", people, 420, **kw) for i, kw in enumerate(PEOPLE)]
+    out = [build_person(f"Life_Person{i}", people, 640, **kw) for i, kw in enumerate(PEOPLE)]
     cars = [paint, dark, red, lamp]
     out.append(everyday_car("Life_Car0", cars, 4.05, 1.76, 1.46, (0.30, -1.35), 0.92, 0.42))
     out.append(everyday_car("Life_Car1", cars, 4.70, 1.83, 1.47, (0.38, -1.75), 0.93, 0.35))

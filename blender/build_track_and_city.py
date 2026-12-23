@@ -797,33 +797,39 @@ def build_track(frames, total_len, col_track):
     bm_kerb = bmesh.new()
     uv_kerb = bm_kerb.loops.layers.uv.new("UVMap")
     start_kerb_frames = {(off + n) % n for off in range(-8, 15)}
+    kerbed = {}
     for i in range(n):
         c = frames[i]["curv"]
-        sides_to_kerb = []
-        if abs(c) >= 0.024:
-            sides_to_kerb.append(-1.0 if c > 0 else 1.0)
+        sides = {-1.0 if c > 0 else 1.0} if abs(c) >= 0.024 else set()
         if i in start_kerb_frames:
-            for s_s in (-1.0, 1.0):
-                if s_s not in sides_to_kerb:
-                    sides_to_kerb.append(s_s)
-        for inner_sign in sides_to_kerb:
+            sides |= {-1.0, 1.0}
+        kerbed[i] = sides
+    # Cross-section from the road outwards: (offset from the road edge, height).
+    profile = [(-0.62, 0.004), (-0.56, 0.026), (-0.30, 0.058), (-0.06, 0.092), (0.04, 0.095)]
+    blocks = 3
+    for i in range(n):
+        for sign in kerbed[i]:
             f0, f1 = frames[i], frames[(i + 1) % n]
-            lat0 = inner_sign * (half_w - 0.58)
-            lat1 = inner_sign * (half_w + 0.04)
-            pts = [
-                f0["pos"] + f0["right"] * lat0 + Vector((0, 0, 0.022)),
-                f0["pos"] + f0["right"] * lat1 + Vector((0, 0, 0.095)),
-                f1["pos"] + f1["right"] * lat1 + Vector((0, 0, 0.095)),
-                f1["pos"] + f1["right"] * lat0 + Vector((0, 0, 0.022)),
-            ]
-            if inner_sign < 0:
-                pts = [pts[1], pts[0], pts[3], pts[2]]
-            face = bm_kerb.faces.new([bm_kerb.verts.new(p) for p in pts])
-            face.material_index = i % 2
-            face.loops[0][uv_kerb].uv = (0, 0)
-            face.loops[1][uv_kerb].uv = (1, 0)
-            face.loops[2][uv_kerb].uv = (1, 1)
-            face.loops[3][uv_kerb].uv = (0, 1)
+            starts, ends = sign not in kerbed[(i - 1) % n], sign not in kerbed[(i + 1) % n]
+            for b in range(blocks):
+                t0, t1 = b / blocks, (b + 1) / blocks
+                rise0 = 0.0 if starts and b == 0 else 1.0
+                rise1 = 0.0 if ends and b == blocks - 1 else 1.0
+                for (l0, z0), (l1, z1) in zip(profile[:-1], profile[1:]):
+                    def at(t, la, z, rise):
+                        p = f0["pos"].lerp(f1["pos"], t) + f0["right"].lerp(f1["right"], t) * sign * (half_w + la)
+                        return p + Vector((0, 0, 0.004 + (z - 0.004) * rise))
+
+                    pts = [at(t0, l0, z0, rise0), at(t0, l1, z1, rise0), at(t1, l1, z1, rise1), at(t1, l0, z0, rise1)]
+                    # u = metres across (0 at the road side), v = metres along
+                    seg = (f1["pos"] - f0["pos"]).length
+                    uv = [(l0 + 0.62, t0 * seg), (l1 + 0.62, t0 * seg), (l1 + 0.62, t1 * seg), (l0 + 0.62, t1 * seg)]
+                    if sign < 0:
+                        pts, uv = [pts[1], pts[0], pts[3], pts[2]], [uv[1], uv[0], uv[3], uv[2]]
+                    face = bm_kerb.faces.new([bm_kerb.verts.new(p) for p in pts])
+                    face.material_index = (i * blocks + b) % 2
+                    for lp, q in zip(face.loops, uv):
+                        lp[uv_kerb].uv = q
     create_mesh_obj("Track_ApexKerbs", bm_kerb, col_track, [mat_kerb_red, mat_kerb_white])
 
     # Outer corner chevron warning boards + 100m / 50m braking boards

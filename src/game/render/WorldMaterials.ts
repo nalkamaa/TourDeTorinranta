@@ -20,6 +20,19 @@ const BARRIER_GLSL = /* glsl */ `
   diffuseColor.rgb *= 1.0 - 0.30 * smoothstep(0.45, 0.9, sNoise(vec2(bAlong * 5.0, bUp * 0.6)));
 `;
 
+const KERB_GLSL = /* glsl */ `
+  // uv.x = metres from the road-side edge
+  float kIn = vSurfUv.x;
+  float kn = sNoise(vSurfW.xz * 9.0) * 0.6 + sNoise(vSurfW.xz * 31.0) * 0.4;
+  // Paint worn through to the concrete where the tyres climb on.
+  float worn = smoothstep(0.62, 0.80, kn + 0.16 * smoothstep(0.35, 0.0, kIn));
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.19, 0.175), worn * 0.7);
+  // Rubber laid down along the inner half, dirt gathered against the granite.
+  float rub = smoothstep(0.46, 0.08, kIn) * (0.35 + 0.65 * sNoise(vSurfW.xz * 1.3));
+  diffuseColor.rgb *= 1.0 - 0.55 * rub;
+  diffuseColor.rgb *= 1.0 - 0.45 * smoothstep(0.56, 0.66, kIn);
+`;
+
 export interface WorldMaterialHooks {
   windowGlow: (mat: THREE.MeshStandardMaterial, base: number) => void;
 }
@@ -81,6 +94,10 @@ export class WorldMaterials {
           float cAlong = (1.0 - vSurfUv.y) / 0.25;
           float cJoint = smoothstep(0.5 - 0.012 - fwidth(cAlong), 0.5 - 0.004, abs(fract(cAlong / 1.0) - 0.5));
           diffuseColor.rgb *= (1.0 - 0.6 * cJoint) * (0.8 + 0.35 * sHash(vec2(floor(cAlong + 0.5), 3.0)));` });
+        return true;
+      case 'Mat_KerbRed':
+      case 'Mat_KerbWhite':
+        set('concrete', { world: 1.3, color: std.name === 'Mat_KerbRed' ? '#b5281c' : '#d8d3c8', normal: 0.9, macro: 0.12, extra: KERB_GLSL });
         return true;
       case 'Mat_BarrierConcrete':
         set('concrete', { repeat: [0.9, 2.3], color: '#8d8982', normal: 0.7, macro: 0.2, extra: BARRIER_GLSL });

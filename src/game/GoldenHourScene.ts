@@ -1070,10 +1070,6 @@ export class GoldenHourScene {
           normalScale: 0.75,
           envMapIntensity: 0.92,
         });
-      } else if (std.name === 'Mat_KerbRed' || std.name === 'Mat_KerbWhite') {
-        std.normalMap = surfaces.get('concrete').nor;
-        std.normalScale.set(0.3, 0.3);
-        std.needsUpdate = true;
       } else if (std.name === 'Mat_BirchTrunk') {
         this.applyPBRSet(std, birchBarkPBR, { roughness: 1.0, metalness: 0.0, normalScale: 0.85 });
       } else if (std.name === 'Mat_LampGlow') {

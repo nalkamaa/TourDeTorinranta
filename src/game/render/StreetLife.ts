@@ -18,6 +18,39 @@ const SPONSORS: Array<{ text: string; bg: string; fg: string; font: string }> = 
   { text: 'POHJOLAN RENGAS', bg: '#f0ede5', fg: '#b3241c', font: 'italic 900 78px Arial, sans-serif' },
 ];
 
+function glslPalette(name: string, colours: string[]): string {
+  const c = new THREE.Color();
+  const list = colours.map((h) => {
+    c.set(h);
+    return `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`;
+  });
+  return `const vec3 ${name}[${list.length}] = vec3[${list.length}](${list.join(', ')});`;
+}
+
+/** The person models carry marker colours; everyone gets their own coat, trousers, hair or hat, and skin. */
+const WARDROBE_GLSL = /* glsl */ `
+${glslPalette('COATS', ['#23272e', '#2c3a52', '#59626b', '#7d2a26', '#3d5140', '#b9ad95', '#17181b', '#46607c', '#c08a2c', '#8b8f92', '#5a4634', '#c9c5bb', '#2f5d66', '#a34a24', '#33302d', '#6b2f45'])}
+${glslPalette('TROUSERS', ['#222a38', '#2f3b50', '#1b1b1d', '#4a4336', '#5c5b57', '#38393d'])}
+${glslPalette('HEADS', ['#3a2a1e', '#6e5132', '#a98a55', '#1d1610', '#8a8783', '#c2a469', '#1f2a3a', '#8e2a24', '#3b3d40', '#c8c2b4'])}
+${glslPalette('FACES', ['#d9a98a', '#cf9a78', '#e0b89c', '#c58a68', '#7d5238'])}
+vec3 dress(vec3 mark, vec2 seat) {
+  float a = fract(sin(dot(seat, vec2(41.37, 17.91))) * 9371.31);
+  float b = fract(a * 57.31 + 0.17);
+  float c = fract(b * 71.77 + 0.41);
+  float d = fract(c * 83.19 + 0.73);
+  float skin = min(mark.r, min(mark.g, mark.b));
+  float coat = min(mark.r, mark.b) - skin;
+  float legs = min(mark.g, mark.b) - skin;
+  float hair = min(mark.r, mark.g) - skin;
+  vec3 col = vec3(0.012) * (1.0 - clamp(skin + coat + legs + hair, 0.0, 1.0));
+  col += FACES[int(a * 4.99)] * skin;
+  col += COATS[int(b * 15.99)] * (0.85 + 0.35 * d) * coat;
+  col += TROUSERS[int(c * 5.99)] * legs;
+  col += HEADS[int(d * 9.99)] * hair;
+  return col;
+}
+`;
+
 function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void, anisotropy: number, flipY = false): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = w;
@@ -167,7 +200,13 @@ export class StreetLife {
       // Nobody stands perfectly still: a sway for everyone, a bounce for the keen ones.
       people.onBeforeCompile = (shader) => {
         shader.uniforms.uLifeTime = this.time;
-        shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float uLifeTime;').replace(
+        shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\nuniform float uLifeTime;\n${WARDROBE_GLSL}`).replace(
+          '#include <color_vertex>',
+          /* glsl */ `#include <color_vertex>
+          #ifdef USE_INSTANCING
+            vColor.rgb = dress(color.rgb, instanceMatrix[3].xz + instanceMatrix[3].y * 3.7);
+          #endif`
+        ).replace(
           '#include <begin_vertex>',
           /* glsl */ `#include <begin_vertex>
           #ifdef USE_INSTANCING
@@ -222,8 +261,6 @@ export class StreetLife {
         dummy.updateMatrix();
         inst.setMatrixAt(i, dummy.matrix);
         if (mat.name === 'Mat_ParkedPaint') inst.setColorAt(i, color.set(CAR_TONES[(p.tone ?? 0) % CAR_TONES.length]));
-        // Coats vary a little in tone from person to person.
-        if (mat.name === 'Mat_People') inst.setColorAt(i, color.setScalar(0.72 + 0.5 * ((i * 0.618) % 1)));
       });
       inst.name = name;
       inst.castShadow = true;
