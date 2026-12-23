@@ -25,7 +25,7 @@ export class VisualFX {
   private readonly maxParticles = 220;
   private poolCursor = 0;
   private emitAccum = 0;
-  private readonly smokeUniforms: { uMap: { value: THREE.Texture }; uTint: { value: THREE.Color }; uSunTint: { value: THREE.Color }; uSunView: { value: THREE.Vector3 }; uScale: { value: number } };
+  private readonly smokeUniforms: { uMap: { value: THREE.Texture }; uTint: { value: THREE.Color }; uSunTint: { value: THREE.Color }; uSunView: { value: THREE.Vector3 }; uScale: { value: number }; uGroundY: { value: number } };
   private readonly skids: SkidMarks;
   private winter = false;
   leaveSkids = true;
@@ -82,6 +82,7 @@ export class VisualFX {
       uSunTint: { value: new THREE.Color(0.75, 0.48, 0.28) },
       uSunView: { value: new THREE.Vector3(0, 1, 0) },
       uScale: { value: 700 },
+      uGroundY: { value: 0 },
     };
     this.skids = new SkidMarks();
     scene.add(this.skids.mesh);
@@ -93,11 +94,15 @@ export class VisualFX {
         attribute float aRot;
         varying float vAlpha;
         varying float vRot;
+        varying vec2 vHeight;
         uniform float uScale;
+        uniform float uGroundY;
         void main() {
           vRot = aRot;
           vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
           gl_PointSize = min(900.0, aSize * uScale / max(-mvPos.z, 0.6));
+          // Height of the puff's centre over the road, and how much of it one sprite-height covers.
+          vHeight = vec2((modelMatrix * vec4(position, 1.0)).y - uGroundY, gl_PointSize * max(-mvPos.z, 0.6) / uScale * viewMatrix[1][1]);
           // Puffs thin out right in front of the lens.
           vAlpha = aAlpha * smoothstep(0.8, 3.0, -mvPos.z);
           gl_Position = projectionMatrix * mvPos;
@@ -110,6 +115,7 @@ export class VisualFX {
         uniform vec3 uSunView;
         varying float vAlpha;
         varying float vRot;
+        varying vec2 vHeight;
         void main() {
           if (vAlpha <= 0.004) discard;
           vec2 uv = gl_PointCoord - 0.5;
@@ -117,7 +123,9 @@ export class VisualFX {
           float s = sin(vRot);
           vec2 ruv = vec2(uv.x * c - uv.y * s, uv.x * s + uv.y * c) + 0.5;
           vec4 tex = texture2D(uMap, ruv);
-          float a = tex.a * vAlpha;
+          // Melt into the road instead of being sliced by it.
+          float height = vHeight.x - uv.y * vHeight.y;
+          float a = tex.a * vAlpha * smoothstep(0.0, 0.6, height);
           if (a <= 0.004) discard;
           // The puff is shaded like a soft ball lit by the low sun.
           vec2 q = vec2(uv.x, -uv.y) * 2.0;
@@ -265,6 +273,7 @@ export class VisualFX {
   ): void {
     this.tmpFwd.set(-Math.sin(carYaw), 0, -Math.cos(carYaw));
     this.tmpRight.set(Math.cos(carYaw), 0, -Math.sin(carYaw));
+    this.smokeUniforms.uGroundY.value = carPos.y;
     this.skids.update(dt, carPos, this.tmpFwd, this.tmpRight, active && this.leaveSkids && !this.winter ? tireSlip : 0, carPos.y + 0.016);
 
     // 1. Brake-disc thermal glow
@@ -371,7 +380,7 @@ export class VisualFX {
       u.uTint.value.setRGB(0.045, 0.045, 0.06);
       u.uSunTint.value.setRGB(0.05, 0.045, 0.045);
     } else if (winter) {
-      u.uTint.value.setRGB(0.42, 0.43, 0.5);
+      u.uTint.value.setRGB(0.5, 0.52, 0.6);
       u.uSunTint.value.setRGB(0.6, 0.48, 0.38);
     } else {
       u.uTint.value.setRGB(0.27, 0.265, 0.29);
