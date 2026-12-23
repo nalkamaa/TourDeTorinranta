@@ -623,7 +623,7 @@ def build_fittings(mats):
     # Diffuser fins, twin exhaust, number plate.
     for x in (-0.60, -0.42, -0.255, 0.255, 0.42, 0.60):
         y0 = surface_y(abs(x), 0.285, True)
-        k.grid([[(x + o, y0 + 0.20, 0.125), (x + o, y0 - 0.02, 0.150), (x + o, y0 - 0.020, 0.21), (x + o, y0 + 0.01, 0.285), (x + o, y0 + 0.20, 0.285)] for o in (-0.005, 0.005)], MATTE, closed=True, cap=True)
+        k.grid([[(x + o, y0 + 0.24, 0.205), (x + o, y0 + 0.03, 0.225), (x + o, y0 + 0.015, 0.25), (x + o, y0 + 0.02, 0.290), (x + o, y0 + 0.20, 0.285)] for o in (-0.005, 0.005)], MATTE, closed=True, cap=True)
     ye = surface_y(0.09, 0.335, True)
     k.box((0, ye + 0.035, 0.320), (0.34, 0.07, 0.125), MATTE)
     for sg in (-1, 1):
