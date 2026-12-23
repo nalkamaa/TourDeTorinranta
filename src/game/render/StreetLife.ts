@@ -5,7 +5,7 @@ import type { PropInstanceMeta, TrackMeta } from '../TrackSpline';
 /** Side of the squares the crowd and the cars are grouped into, so that only what is in view gets drawn. */
 const CHUNK = 110;
 
-const CAR_TONES = ['#c9cac8', '#8d9196', '#1b1d20', '#2b3d5c', '#6e1a1c', '#d9d6cd', '#43525a', '#54606b', '#7c7466'];
+const CAR_TONES = ['#a9abab', '#6d7176', '#141619', '#1f2e49', '#54161a', '#43474b', '#2c3a40', '#83878b', '#2a2c2e'];
 
 const SPONSORS: Array<{ text: string; bg: string; fg: string; font: string }> = [
   { text: 'OULU STREET GP', bg: '#15181d', fg: '#f3f1ea', font: '800 84px Arial, sans-serif' },
@@ -176,6 +176,8 @@ export class StreetLife {
     spread(props.stalls, 'Life_Stall');
     spread(props.benches, 'Life_Bench', true);
     spread(props.banners, 'Life_Banner', true);
+    spread(props.bays, 'Life_Bay', true);
+    spread(props.clutter, 'Life_Clutter');
     for (const b of props.boats ?? []) {
       const src = gltf.scene.getObjectByName(`Life_Boat${b.kind ?? 0}`);
       if (!src) continue;
@@ -224,7 +226,8 @@ export class StreetLife {
     const paint = mats.get('Mat_ParkedPaint');
     if (paint) {
       paint.color.set('#ffffff');
-      paint.envMapIntensity = 1.1;
+      paint.envMapIntensity = 0.85;
+      paint.roughness = 0.34;
     }
     const feather = mats.get('Mat_LifeBanner');
     if (feather) {
@@ -263,7 +266,7 @@ export class StreetLife {
         if (mat.name === 'Mat_ParkedPaint') inst.setColorAt(i, color.set(CAR_TONES[(p.tone ?? 0) % CAR_TONES.length]));
       });
       inst.name = name;
-      inst.castShadow = true;
+      inst.castShadow = mat.name !== 'Mat_BayLine';
       inst.receiveShadow = true;
       inst.computeBoundingSphere();
       if (mat.name === 'Mat_People') this.crowd.push(inst);

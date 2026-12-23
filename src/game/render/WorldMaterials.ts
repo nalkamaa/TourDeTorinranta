@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createFacadeMaterial, type FacadeUniforms } from './Facade';
+import { STREET_GROUND_GLSL, bakeStreetField } from './StreetField';
 import { applyRoadSurface, applySurface, createRoadUniforms, type RoadUniforms, type SurfaceLibrary, type SurfaceOptions } from './Surfaces';
 
 /** Angle of Oulu's street grid from the world axes; paving is laid along the streets. */
@@ -46,7 +47,8 @@ export class WorldMaterials {
   constructor(
     readonly lib: SurfaceLibrary,
     trackLength: number,
-    private readonly anisotropy: number
+    private readonly anisotropy: number,
+    private readonly streetField: ReturnType<typeof bakeStreetField>
   ) {
     this.road = createRoadUniforms(lib, trackLength);
     this.arenaRoad = createRoadUniforms(lib, trackLength);
@@ -74,7 +76,13 @@ export class WorldMaterials {
         set('setts', { world: 2.4, angle: GRID, tint: [1.95, 1.62, 1.44], normal: 1.0, macro: 0.3 });
         return true;
       case 'Mat_CityGround':
-        set('setts', { world: 3.1, angle: GRID, tint: [1.9, 1.78, 1.66], normal: 0.8, macro: 0.34 });
+        set('setts', { world: 3.1, angle: GRID, tint: [1.9, 1.78, 1.66], normal: 0.8, macro: 0.34, extra: STREET_GROUND_GLSL, extraUniforms: {
+          uStreetDist: { value: this.streetField.map },
+          uStreetArea: { value: this.streetField.area },
+          uSlab: { value: lib.get('sidewalk').col },
+          uTar: { value: lib.get('asphalt').col },
+          uLawn: { value: lib.get('grass').col },
+        } });
         return true;
       case 'Mat_ParkGrass':
         set('grass', { world: 2.6, tint: [1.05, 1.2, 0.7], normal: 0.9, macro: 0.36, envMapIntensity: 0.5, blend: { maps: lib.get('leaves'), amount: 0.4, tint: [1.15, 0.92, 0.6] } });

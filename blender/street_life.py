@@ -187,6 +187,11 @@ def everyday_car(name, mats, length, width, height, roof, bonnet, rear_slope, wh
     for wy in (-wb, wb):
         s.cut(lambda p, wy=wy: np.hypot(p[:, 1] - wy, p[:, 2] - wheel_r) - wheel_r - 0.045, 0, where=lambda c: c[:, 0] > W * 0.5, drop=True)
     b0, t0 = belt + 0.035, height - 0.115
+    # Break up the big flat triangles first, so that windows and seams come out with straight edges.
+    for z in (b0 - 0.02, (b0 + t0) / 2, t0 + 0.02):
+        s.cut(lambda p, z=z: p[:, 2] - z, 0)
+    for y in np.arange(-L + 0.25, L - 0.2, 0.35):
+        s.cut(lambda p, y=y: p[:, 1] - y, 0)
     fr = lambda z: rf + (0.50 * L - rf) * (height - z) / (height - belt)  # noqa: E731
     bk = lambda z: rb - rear_slope * (height - z) / (height - belt)  # noqa: E731
     glass = [(fr(b0) - 0.20, b0), (fr(t0) - 0.13, t0), (bk(t0) + 0.15, t0), (bk(b0) + 0.24, b0)]
@@ -195,6 +200,14 @@ def everyday_car(name, mats, length, width, height, roof, bonnet, rear_slope, wh
     for yb in (rf - 0.62, bk(b0) + 0.95):
         if yb > bk(t0) + 0.5:
             s.seam(lambda p, yb=yb: p[:, 1] - yb, 0.032, 0, upper, only=(1,))
+    # Door gaps, bonnet and tailgate seams, and a black sill strip.
+    door = lambda c: (c[:, 0] > W * 0.8) & (c[:, 2] > 0.30) & (c[:, 2] < belt + 0.03)  # noqa: E731
+    for yb in (rf + 0.42, rf - 0.62, max(rf - 1.55, -wb + 0.30)):
+        s.seam(lambda p, yb=yb: p[:, 1] - yb, 0.006, 1, door)
+    s.seam(lambda p: p[:, 1] - 0.54 * L, 0.006, 1, lambda c: (c[:, 2] > bonnet - 0.25) & (np.abs(c[:, 1] - 0.54 * L) < 0.4) & (c[:, 0] < W - 0.12))
+    s.seam(lambda p: p[:, 0] - W + 0.13, 0.006, 1, lambda c: (c[:, 1] > 0.54 * L) & (c[:, 1] < 0.86 * L) & (c[:, 2] > bonnet - 0.3))
+    s.cut(lambda p: p[:, 2] - 0.33, 1, where=lambda c: (c[:, 0] > W * 0.5) & (np.abs(c[:, 1]) < wb - wheel_r))
+    s.cut(lambda p: np.abs(p[:, 2] - 0.47) - 0.022, 1, where=lambda c: (c[:, 0] > W * 0.8) & (np.abs(c[:, 1]) < wb - wheel_r - 0.05))
     w2 = W - 0.22
     s.cut(lambda p: np.maximum(np.maximum(np.abs(p[:, 0]) - w2 + 0.45 * (p[:, 2] - belt), belt + 0.03 - p[:, 2]), p[:, 2] - height + 0.075), 1, where=lambda c: (c[:, 1] > rf - 0.03) & (c[:, 2] > belt - 0.05) & (c[:, 0] < W * 0.9))
     s.cut(lambda p: np.maximum(np.maximum(np.abs(p[:, 0]) - w2 + 0.40 * (p[:, 2] - belt), belt + 0.05 - p[:, 2]), p[:, 2] - height + 0.13), 1, where=lambda c: (c[:, 1] < rb + 0.03) & (c[:, 2] > belt - 0.05) & (c[:, 0] < W * 0.9))
@@ -213,11 +226,15 @@ def everyday_car(name, mats, length, width, height, roof, bonnet, rear_slope, wh
                 d = np.array([0, math.cos(a), math.sin(a)])
                 q = np.array([0, -math.sin(a), math.cos(a)])
                 c = np.array([sg * (W - 0.045), wy, wheel_r])
-                k.grid([[tuple(c + d * r + q * h + np.array([sg * o, 0, 0])) for h, o in ((-w, 0), (0, 0.012), (w, 0))] for r, w in ((0.02, 0.05), (wheel_r * 0.66, 0.035))], 3)
+                k.grid([[tuple(c + d * r + q * h + np.array([sg * o, 0, 0])) for h, o in ((-w, 0), (0, 0.012), (w, 0))] for r, w in ((0.02, 0.05), (wheel_r * 0.66, 0.035))], 4)
         k.grid([[(x, wy - wheel_r - 0.05, 0.22), (x, wy - wheel_r * 0.7, 0.62), (x, wy + wheel_r * 0.7, 0.62), (x, wy + wheel_r + 0.05, 0.22)] for x in (-W + 0.1, W - 0.1)], 1)
     for sg in (-1, 1):
         k.box((sg * (W + 0.07), fr(b0) - 0.30, belt + 0.10), (0.16, 0.09, 0.12), 0)
-    k.box((0, -L - 0.005, bonnet - 0.22), (0.50, 0.02, 0.11), 3)
+    for y in (-L - 0.005, L + 0.005):
+        k.box((0, y, bonnet - 0.22 if y < 0 else 0.40), (0.50, 0.02, 0.11), 3)
+    for yb in (rf - 0.45, max(rf - 1.38, -wb + 0.45)):
+        for sg in (-1, 1):
+            k.box((sg * (W - 0.012), yb, belt - 0.10), (0.03, 0.17, 0.025), 1)
     parts = k.finish(name + "_parts", mats)
     bpy.ops.object.select_all(action="DESELECT")
     parts.select_set(True)
@@ -342,6 +359,7 @@ def build_models(col, make_mat):
     dark = make_mat("Mat_ParkedDark", (0.015, 0.017, 0.02), roughness=0.12)
     red = make_mat("Mat_ParkedRed", (0.32, 0.01, 0.01), roughness=0.2)
     lamp = make_mat("Mat_ParkedLamp", (0.62, 0.63, 0.65), roughness=0.25, metallic=0.4)
+    rim = make_mat("Mat_ParkedRim", (0.20, 0.205, 0.21), roughness=0.42, metallic=0.6)
     steel = make_mat("Mat_LifeSteel", (0.30, 0.31, 0.32), roughness=0.5, metallic=0.5)
     wood = make_mat("Mat_LifeWood", (0.30, 0.19, 0.11), roughness=0.75)
     goods = make_mat("Mat_LifeGoods", (0.55, 0.22, 0.07), roughness=0.7)
@@ -352,7 +370,7 @@ def build_models(col, make_mat):
     banner = make_mat("Mat_LifeBanner", (0.6, 0.1, 0.08), roughness=0.8)
     canvases = [make_mat(f"Mat_Canvas{i}", c, roughness=0.88) for i, c in enumerate([(0.74, 0.71, 0.64), (0.68, 0.17, 0.05), (0.10, 0.20, 0.34), (0.62, 0.42, 0.10)])]
     out = [build_person(f"Life_Person{i}", people, 640, **kw) for i, kw in enumerate(PEOPLE)]
-    cars = [paint, dark, red, lamp]
+    cars = [paint, dark, red, lamp, rim]
     out.append(everyday_car("Life_Car0", cars, 4.05, 1.76, 1.46, (0.30, -1.35), 0.92, 0.42))
     out.append(everyday_car("Life_Car1", cars, 4.70, 1.83, 1.47, (0.38, -1.75), 0.93, 0.35))
     out.append(everyday_car("Life_Car2", cars, 4.60, 1.81, 1.43, (0.32, -0.95), 0.91, 0.75))
@@ -360,11 +378,61 @@ def build_models(col, make_mat):
     out += [build_stall(f"Life_Stall{i}", [m, wood, goods, cloth], 40 + i) for i, m in enumerate(canvases)]
     out += [build_motorboat([hull_m, deck, boat_dark]), build_sailboat([hull_m, deck, boat_dark, steel])]
     out += [build_bench([wood, steel]), build_banner([banner, steel])]
+    line = make_mat("Mat_BayLine", (0.62, 0.61, 0.58), roughness=0.7)
+    cabinet = make_mat("Mat_LifeCabinet", (0.17, 0.20, 0.19), roughness=0.55)
+    sign = make_mat("Mat_LifeSign", (0.02, 0.10, 0.42), roughness=0.4)
+    rubber = make_mat("Mat_LifeRubber", (0.02, 0.02, 0.022), roughness=0.7)
+    white = make_mat("Mat_LifeWhite", (0.8, 0.8, 0.8), roughness=0.5)
+    out += [build_bay(line)] + build_clutter([cabinet, sign, steel, rubber, white])
     for ob in out:
         for c in list(ob.users_collection):
             c.objects.unlink(ob)
         col.objects.link(ob)
     return out
+
+
+def build_bay(mat):
+    k = cb.Parts()
+    for y in (-3.05,):
+        k.box((0.05, y, 0.03), (2.1, 0.10, 0.004), 0)
+    k.box((-1.0, -2.7, 0.03), (0.10, 0.7, 0.004), 0)
+    k.box((-1.0, 2.7, 0.03), (0.10, 0.7, 0.004), 0)
+    return k.finish("Life_Bay", [mat])
+
+
+def build_clutter(mats):
+    """0 electrical cabinet, 1 parking sign, 2 litter bin, 3 bicycles in a rack. mats: grey, blue, steel, rubber"""
+    a = cb.Parts()
+    a.box((0, 0, 0.06), (1.12, 0.42, 0.12), 2)
+    a.box((0, 0, 0.66), (1.06, 0.36, 1.12), 0)
+    a.box((0, 0, 1.24), (1.12, 0.42, 0.05), 0)
+    a.box((0, 0.183, 0.66), (0.012, 0.004, 1.06), 3)
+    a.box((0.07, 0.19, 0.70), (0.03, 0.02, 0.14), 3)
+    b = cb.Parts()
+    b.tube([(0, 0, 0), (0, 0, 2.75)], 0.030, 2, segs=8)
+    b.box((0, 0.036, 2.42), (0.60, 0.016, 0.60), 2)
+    b.box((0, 0.046, 2.42), (0.55, 0.008, 0.55), 1)
+    for c, q in (((0.075, 0.052, 2.42), (0.065, 0.006, 0.36)), ((-0.02, 0.052, 2.57), (0.14, 0.006, 0.06)), ((-0.02, 0.052, 2.42), (0.14, 0.006, 0.06)), ((-0.10, 0.052, 2.495), (0.06, 0.006, 0.21))):
+        b.box(c, q, 4)
+    c = cb.Parts()
+    c.tube([(0, 0, 0.12), (0, 0, 0.82), (0, 0, 0.90)], [0.20, 0.23, 0.17], 0, segs=14)
+    c.tube([(0, 0, 0), (0, 0, 0.14)], 0.05, 2, segs=8)
+    c.box((0, 0.21, 0.74), (0.22, 0.05, 0.09), 3)
+    d = cb.Parts()
+    for x in (-0.9, -0.3, 0.3, 0.9):
+        d.tube([(x, -0.35, 0), (x, -0.35, 0.72), (x, 0.35, 0.72), (x, 0.35, 0)], 0.018, 2, segs=6)
+    for x, col, lean in ((-0.80, 1, 0.05), (-0.18, 3, -0.06), (0.98, 0, 0.05)):
+        at = lambda y, z: (x + lean * z, y, z)  # noqa: E731
+        for wy in (-0.52, 0.52):
+            ring = [at(wy + 0.335 * math.cos(t), 0.345 + 0.335 * math.sin(t)) for t in np.linspace(0, math.tau, 19)]
+            d.tube(ring, 0.016, 3, segs=5, cap=False)
+            for t in np.linspace(0, math.pi, 5)[:-1]:
+                d.tube([at(wy - 0.33 * math.cos(t), 0.345 - 0.33 * math.sin(t)), at(wy + 0.33 * math.cos(t), 0.345 + 0.33 * math.sin(t))], 0.0025, 2, segs=3)
+        for path in ([(-0.52, 0.345), (-0.08, 0.30), (0.36, 0.82), (-0.18, 0.80), (-0.08, 0.30)], [(-0.52, 0.345), (-0.18, 0.80), (-0.22, 0.95)], [(0.52, 0.345), (0.36, 0.82), (0.33, 0.98)]):
+            d.tube([at(*q) for q in path], 0.014, col, segs=5)
+        d.box(at(-0.23, 0.97), (0.13, 0.25, 0.05), 3)
+        d.box(at(0.34, 1.0), (0.54, 0.03, 0.03), 3)
+    return [k.finish(f"Life_Clutter{i}", mats) for i, k in enumerate((a, b, c, d))]
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -373,7 +441,7 @@ def build_models(col, make_mat):
 def place(frames, rings, trees, lamps, parks, b2t, ground_z, track_dist, inland, point_in_poly, quay_distance):
     rng = random.Random(710)
     n = len(frames)
-    life = {"people": [], "cars": [], "stalls": [], "boats": [], "benches": [], "banners": []}
+    life = {"people": [], "cars": [], "stalls": [], "boats": [], "benches": [], "banners": [], "bays": [], "clutter": []}
     taken = [(t["pos"][0], -t["pos"][2], 1.1) for t in trees] + [(l["pos"][0], -l["pos"][2], 0.7) for l in lamps]
     boxes = [(min(p[0] for p in r) - 1, max(p[0] for p in r) + 1, min(p[1] for p in r) - 1, max(p[1] for p in r) + 1, r) for r in rings]
 
@@ -418,17 +486,18 @@ def place(frames, rings, trees, lamps, parks, b2t, ground_z, track_dist, inland,
         fr = frames[i]
         curv = sum(frames[(i + k) % n]["curv"] for k in range(-3, 4)) / 7
         for side in (-1, 1):
-            want = 0.10
+            want = 0.0
             if i > n - 14 or i < 26:
                 want = 0.9
             elif abs(curv) > 0.012 and side == (1 if curv > 0 else -1):
                 want = 1.5
-            elif rng.random() < 0.06:
-                want = 1.6
+            elif rng.random() < 0.075:
+                want = rng.uniform(3, 7)  # friends watching together
             count = int(want + rng.random())
+            middle, spread = (rng.uniform(-1, 1), 1.5) if want >= 3 else (0, 2.1)
             for _ in range(count):
-                lat = rng.uniform(7.75, 8.35) if rng.random() < 0.7 else rng.uniform(8.6, 10.2)
-                p = fr["pos"] + fr["right"] * (side * lat) + fr["tang"] * rng.uniform(-2.1, 2.1)
+                lat = rng.uniform(7.75, 8.35) if rng.random() < 0.7 else rng.uniform(8.6, 9.6)
+                p = fr["pos"] + fr["right"] * (side * lat) + fr["tang"] * (middle + rng.uniform(-spread, spread))
                 if side > 0 and 8 <= i <= 16 and lat > 8.4:
                     continue
                 if track_dist(p.x, p.y) < 7.55 or not free(p.x, p.y, 0.32):
@@ -466,7 +535,7 @@ def place(frames, rings, trees, lamps, parks, b2t, ground_z, track_dist, inland,
     for i in range(0, n):
         fr = frames[i]
         for side in (-1, 1):
-            if rng.random() > 0.50 or (side > 0 and 4 <= i <= 21):
+            if side > 0 and 4 <= i <= 21:
                 continue
             lat = 12.2
             p = fr["pos"] + fr["right"] * (side * lat)
@@ -474,9 +543,24 @@ def place(frames, rings, trees, lamps, parks, b2t, ground_z, track_dist, inland,
             if any(not inland(e.x, e.y) or quay_distance(e.x, e.y) < 34 or in_park(e.x, e.y) or track_dist(e.x, e.y) < 10.8 or not free(e.x, e.y, 1.15) for e in ends):
                 continue
             way = fr["tang"] * side
-            kind = rng.choice((0, 0, 1, 1, 1, 2, 2, 3))
+            put("bays", p.x, p.y, ground_z(p.x, p.y, fr["pos"].z - 0.24), way.x, way.y)
+            if rng.random() > 0.55:
+                continue
+            kind = rng.choice((0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 3))
             put("cars", p.x, p.y, ground_z(p.x, p.y, fr["pos"].z - 0.24), way.x + rng.uniform(-0.02, 0.02), way.y + rng.uniform(-0.02, 0.02), kind, 1.0, tone=rng.randrange(9))
             taken += [(e.x, e.y, 1.25) for e in ends]
+
+    # Street furniture on the edge of the pavement.
+    for i in range(1, n, 3):
+        fr = frames[i]
+        for side in (-1, 1):
+            if rng.random() > 0.5 or (side > 0 and 4 <= i <= 21):
+                continue
+            p = fr["pos"] + fr["right"] * (side * 10.0) + fr["tang"] * rng.uniform(-1, 1)
+            if not inland(p.x, p.y) or quay_distance(p.x, p.y) < 30 or track_dist(p.x, p.y) < 9.6 or in_park(p.x, p.y) or not free(p.x, p.y, 0.9):
+                continue
+            put("clutter", p.x, p.y, ground_z(p.x, p.y, fr["pos"].z - 0.24), -side * fr["right"].x, -side * fr["right"].y, rng.choice((0, 1, 1, 2, 2, 3, 3)))
+            taken.append((p.x, p.y, 0.9))
 
     # Boats along the pier and at anchor in the sound.
     for k in range(13):

@@ -108,7 +108,7 @@ function makeLeafMaterial(map: THREE.Texture, normalMap: THREE.Texture, snow: Sn
             lit = getShadow(directionalShadowMap[0], directionalLightShadows[0].shadowMapSize, directionalLightShadows[0].shadowIntensity, directionalLightShadows[0].shadowBias, directionalLightShadows[0].shadowRadius, vDirectionalShadowCoord[0]);
           #endif
           vec3 leafLight = diffuseColor.rgb * vec3(1.25, 1.15, 0.45) * (uSnow > 0.5 ? 0.15 : 1.0);
-          reflectedLight.directDiffuse += directionalLights[0].color * leafLight * RECIPROCAL_PI * through * lit * mix(0.45, 1.0, vDepthIn);
+          reflectedLight.directDiffuse += directionalLights[0].color * leafLight * RECIPROCAL_PI * min(through, 0.85) * lit * mix(0.45, 1.0, vDepthIn);
         #endif
         reflectedLight.indirectDiffuse *= vDepthIn;
         reflectedLight.indirectSpecular *= vDepthIn * 0.5;
@@ -116,6 +116,26 @@ function makeLeafMaterial(map: THREE.Texture, normalMap: THREE.Texture, snow: Sn
       );
   };
   return mat;
+}
+
+/** Birch bark is white only on the trunk and the main limbs; the thin branches are nearly black. */
+function darkenBranches(mat: THREE.MeshStandardMaterial, thin: string): void {
+  const c = new THREE.Color(thin);
+  const prev = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey.bind(mat);
+  mat.vertexColors = true;
+  mat.onBeforeCompile = (shader, renderer) => {
+    prev?.call(mat, shader, renderer);
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <color_vertex>',
+      `vColor *= 0.0;
+      vColor += 1.0;
+      // Green holds how freely the wood sways: the thinner, the more.
+      vColor.rgb = mix(vec3(1.0), vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)}), smoothstep(0.34, 0.52, color.g));
+      vColor.rgb *= mix(0.45, 1.0, smoothstep(0.1, 1.5, position.y));`
+    );
+  };
+  mat.customProgramCacheKey = () => `${prevKey()}|branches`;
 }
 
 /** All the street and park trees, instanced, with a lighter model beyond DETAIL_RANGE. */
@@ -139,6 +159,8 @@ export class Vegetation {
   ) {
     this.group.name = 'Vegetation';
     this.barkMaterials.push(birchBark, brownBark);
+    darkenBranches(birchBark, '#5a463c');
+    darkenBranches(brownBark, '#b0a49a');
     const leaf = makeLeafMaterial(leafMap, leafNormal, snow, this.wind);
 
     // Birches rule Oulu's streets; lindens fill the parks; spruces stand on the islands.

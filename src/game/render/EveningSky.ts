@@ -133,14 +133,15 @@ vec3 nightDome(vec3 dir) {
     vec3 cell = floor(sp);
     vec3 f = fract(sp) - 0.5;
     float rnd = hash21(cell.xy + cell.z * 17.13);
-    if (rnd > 0.962) {
+    if (rnd > 0.986) {
       vec3 off = vec3(hash21(cell.yz + 3.1), hash21(cell.zx + 7.7), hash21(cell.xy + 11.3)) - 0.5;
       float d = length(f - off * 0.55);
-      float mag = (rnd - 0.962) / 0.038;
+      float mag = (rnd - 0.986) / 0.014;
       float tw = 0.85 + 0.15 * sin(uSkyTime * (1.3 + mag * 3.1) + rnd * 91.0);
       stars = smoothstep(0.24, 0.0, d) * (0.18 + mag * mag * 1.5) * tw;
     }
-    stars *= smoothstep(0.05, 0.34, h) * (1.0 - pow(moonAmt, 40.0));
+    // The town's lamps drown the faint stars low in the sky.
+    stars *= smoothstep(0.10, 0.55, h) * (1.0 - pow(moonAmt, 40.0));
   }
 
   vec2 uv = dir.xz / (h + 0.13);
@@ -166,6 +167,7 @@ vec3 nightDome(vec3 dir) {
     float maria = valueNoise(muv * 0.9 + 3.0) * 0.6 + valueNoise(muv * 2.3) * 0.4;
     col = mix(col, vec3(1.55, 1.58, 1.66) * (0.78 + 0.22 * smoothstep(0.35, 0.7, maria)), disc * (1.0 - cover * 0.7));
   }
+  col += vec3(0.030, 0.017, 0.009) * exp(-max(h, 0.0) * 7.0);
   return col + stars * vec3(0.86, 0.92, 1.08);
 }
 `;

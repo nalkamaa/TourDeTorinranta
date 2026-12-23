@@ -100,6 +100,7 @@ float sdBox2(vec2 p, vec2 h) {
 vec3 roomColor(vec2 p, vec3 dir, vec2 halfWin, float id, float lit, bool shop) {
   vec3 lampCol = mix(vec3(1.0, 0.60, 0.27), vec3(1.0, 0.80, 0.55), fHash1(id + 2.0));
   if (shop) lampCol = mix(vec3(1.0, 0.62, 0.30), vec3(1.0, 0.80, 0.56), fHash1(id + 2.0));
+  int kind = int(fHash1(id + 21.0) * 4.99); // 0, 4 shelves, 1 cafe, 2 clothes, 3 gallery
   float depth = shop ? 5.5 : 3.6;
   vec2 halfRoom = shop ? vec2(halfWin.x + 0.6, 1.6) : vec2(1.9, 1.35);
   vec3 d = dir;
@@ -118,12 +119,30 @@ vec3 roomColor(vec2 p, vec3 dir, vec2 halfWin, float id, float lit, bool shop) {
     vec2 g = t == tBack ? h.xy : vec2(h.z, h.y);
     vec2 c = floor(vec2(g.x * 1.25 + id * 3.1, g.y * (shop ? 2.4 : 1.1)));
     float b = fHash(c + id);
-    if (shop) {
-      // Shelves of goods, with a counter in front of the back wall.
+    if (shop && kind == 1) {
+      // Café: panelled wall, a dark menu board, tables and chairs below.
+      alb = mix(vec3(0.42, 0.30, 0.20), vec3(0.55, 0.50, 0.42), step(0.12, g.y)) * (0.92 + 0.08 * step(0.08, fract(g.x / 0.6)));
+      if (abs(g.x) < 1.0 && g.y > 0.25 && g.y < 0.95 && t == tBack) alb = mix(vec3(0.03), vec3(0.5), step(0.62, fHash(floor(vec2(g.x / 0.05, g.y / 0.11)))) * step(0.35, fract(g.y / 0.11)));
+      if (g.y < -0.75) alb = vec3(0.10, 0.07, 0.05) * (0.5 + b);
+    }
+    else if (shop && kind == 2) {
+      // Clothes on rails along pale walls.
+      alb = vec3(0.62, 0.60, 0.57);
+      float hang = floor(g.x / 0.11);
+      if (g.y < 0.15 && g.y > -0.75 - 0.25 * fHash1(hang + id)) alb = 0.55 * mix(vec3(0.12, 0.13, 0.17), mix(vec3(0.55, 0.20, 0.16), vec3(0.62, 0.56, 0.44), fHash1(hang * 1.7 + id)), fHash1(hang + id * 3.0));
+    }
+    else if (shop && kind == 3) {
+      // Bright and nearly empty: white walls and framed pictures.
+      alb = vec3(0.72, 0.71, 0.68);
+      vec2 f = fract(vec2(g.x / 1.1, g.y / 1.3 + 0.35)) - 0.5;
+      if (abs(f.x) < 0.30 && abs(f.y) < 0.33) alb = mix(vec3(0.16, 0.30, 0.36), vec3(0.62, 0.40, 0.18), b) * (0.6 + 0.6 * fHash(floor(g * 7.0)));
+    }
+    else if (shop) {
+      // Shelves of goods.
       float shelf = fract(g.y / 0.42 + 0.5);
       vec2 item = vec2(floor(g.x / 0.16 + id * 5.0), floor(g.y / 0.42 + 0.5));
       float hgt = 0.35 + 0.5 * fHash(item + id);
-      vec3 goods = mix(vec3(0.60, 0.34, 0.18), vec3(0.42, 0.40, 0.34), fHash(item + 3.0)) * (0.35 + 0.9 * fHash(item + 9.0));
+      vec3 goods = mix(mix(vec3(0.60, 0.34, 0.18), vec3(0.18, 0.32, 0.42), step(0.5, fHash1(id + 3.3))), vec3(0.46, 0.44, 0.38), fHash(item + 3.0)) * (0.35 + 0.9 * fHash(item + 9.0));
       alb = g.y > halfRoom.y - 0.75 ? alb : mix(mix(vec3(0.20, 0.13, 0.08), goods, step(shelf, hgt)), vec3(0.45, 0.32, 0.2), step(0.93, shelf));
     }
     else if (g.y < -0.2 + 0.5 * fHash1(id + 9.0)) alb *= 0.35 + 0.5 * b;
@@ -139,6 +158,32 @@ vec3 roomColor(vec2 p, vec3 dir, vec2 halfWin, float id, float lit, bool shop) {
   if (!shop) col += lampCol * 2.2 * smoothstep(0.17, 0.10, miss) * step(0.0, along);
   vec3 day = alb * vec3(0.30, 0.34, 0.42) * exp(-h.z * 0.75);
   vec3 outc = mix(day * uRoomDay, col * uLitGain, lit);
+  if (shop) {
+    // What stands in the window itself.
+    vec2 q = p + d.xy / d.z * 0.55;
+    vec3 front = lampCol * uLitGain * 0.16 * lit + vec3(0.10, 0.11, 0.13) * uRoomDay;
+    float slot = floor(q.x / 0.75);
+    vec2 m = vec2(q.x - (slot + 0.5) * 0.75, q.y);
+    float r = fHash1(slot + id * 7.0);
+    float inFront = 0.0;
+    if (kind == 2 && r > 0.35) {
+      inFront = max(step(length((m - vec2(0.0, 0.52)) / vec2(0.10, 0.13)), 1.0), step(abs(m.x), 0.21 - 0.10 * smoothstep(0.1, -0.2, m.y)) * step(m.y, 0.36) * step(-1.1, m.y));
+      front *= mix(vec3(0.5, 0.6, 0.9), vec3(1.4, 0.7, 0.5), fHash1(r * 9.0));
+    } else if (kind == 1 && r > 0.4) {
+      inFront = max(step(abs(m.y + 0.62), 0.02) * step(abs(m.x), 0.30), step(abs(m.x), 0.02) * step(m.y, -0.62));
+      front *= 0.5;
+    } else if (kind != 1 && r > 0.55) {
+      inFront = step(m.y, -0.45 - 0.35 * r) * step(abs(m.x), 0.30);
+      front *= 0.6 + r;
+    }
+    outc = mix(outc, front, inFront);
+    if (kind == 1) {
+      // Pendant lamps over the tables.
+      vec2 z = p + d.xy / d.z * 1.6;
+      vec2 l = vec2(fract(z.x / 0.9) - 0.5, (z.y - 0.62) / 0.9);
+      outc += lampCol * uLitGain * lit * 1.6 * smoothstep(0.10, 0.06, length(l));
+    }
+  }
   // Curtains or a roller blind just inside the glass.
   if (!shop) {
     float cur = fHash1(id + 11.0);

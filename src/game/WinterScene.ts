@@ -123,7 +123,7 @@ float snowCoverage(vec3 wp, vec3 wn, vec2 uv0) {
   float d = min(min(abs(u - 0.31), abs(u - 0.42)), min(abs(u - 0.58), abs(u - 0.69)));
   float rut = smoothstep(0.040, 0.062, d);
   // Thin streaks of snow dragged into the ruts.
-  rut = max(rut, 0.34 * smoothstep(0.62, 0.85, snowNoise(vec2(along * 0.45, uv0.x * 120.0))));
+  rut = max(rut, 0.34 * smoothstep(0.50, 0.95, snowNoise(vec2(along * 0.45, uv0.x * 74.0))));
   float packedSnow = 0.50 + 0.38 * n;
   float cov = mix(rut * packedSnow, 1.0, edge);
   cov *= smoothstep(0.18, 0.46, n + nFine * 0.28 + 0.22);
@@ -219,8 +219,11 @@ export function patchMaterialForSnow(mat: THREE.Material, uniforms: SnowUniforms
           float camDist = length(toCamS);
           vec3 Vs = toCamS / max(camDist, 0.001);
           vec2 crystal = vSnowWPos.xz * 34.0;
-          float glint = snowHash(floor(crystal) + floor(Vs.xz * 9.0));
-          float dotShape = smoothstep(0.42, 0.12, length(fract(crystal) - 0.5));
+          vec2 gc = floor(crystal);
+          float g1 = fract(sin(dot(gc, vec2(12.9898, 78.233)) + dot(floor(Vs.xz * 9.0), vec2(3.7, 9.1))) * 43758.5453);
+          vec2 jit = vec2(fract(g1 * 917.3), fract(g1 * 531.7)) * 0.5 + 0.25;
+          float glint = g1;
+          float dotShape = smoothstep(0.24, 0.05, length(fract(crystal) - jit));
           float spark = step(0.996, glint) * dotShape * snowCov * (1.0 - smoothstep(4.0, 13.0, camDist));
           totalEmissiveRadiance += vec3(0.85, 0.92, 1.0) * spark * (uSnowNight > 0.5 ? 0.35 : 0.9);
         }`
@@ -340,7 +343,7 @@ export class Snowfall {
         void main() {
           vec2 c = gl_PointCoord - 0.5;
           float r = dot(c, c) * 4.0;
-          float a = (1.0 - smoothstep(0.3, 1.0, r)) * vAlpha * 0.95;
+          float a = exp(-r * 2.6) * (1.0 - r) * vAlpha;
           if (a < 0.01) discard;
           gl_FragColor = vec4(uColor, a);
         }

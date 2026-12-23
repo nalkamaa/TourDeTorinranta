@@ -1977,6 +1977,20 @@ def build_props_and_placements(frames, total_len, col_props, bldg_bboxes, gs_cle
                 continue
             island_xy.append((tx, ty))
 
+    # Woods along the inland edge of the map close the horizon behind the last houses.
+    belt = random.Random(4711)
+    for t_b in range(0, 3300, 6):
+        for row_b in range(2):
+            along_b, deep = t_b + belt.uniform(-3, 3), 14.0 + row_b * 9.0 + belt.uniform(-4, 4)
+            if along_b < 960.0:
+                bx, by = 860.0 - deep, 340.0 - along_b  # east
+            elif along_b < 2240.0:
+                bx, by = 860.0 - (along_b - 960.0), -620.0 + deep  # south
+            else:
+                bx, by = -435.0 + deep, -620.0 + (along_b - 2240.0)  # west
+            if quay_distance(bx, by) > 12.0 and by < 335.0:
+                island_xy.append((bx, by))
+
     for k_i, (tx, ty) in enumerate(island_xy):
         tz = sample_ground_z(tx, ty, None)
         if tz is None or tz < 0.35:

@@ -22,7 +22,7 @@ interface SmokeParticle {
 export class VisualFX {
   readonly smokePoints: THREE.Points;
   private readonly pool: SmokeParticle[] = [];
-  private readonly maxParticles = 140;
+  private readonly maxParticles = 220;
   private poolCursor = 0;
   private emitAccum = 0;
   private readonly smokeUniforms: { uMap: { value: THREE.Texture }; uTint: { value: THREE.Color }; uSunTint: { value: THREE.Color }; uSunView: { value: THREE.Vector3 }; uScale: { value: number } };
@@ -297,7 +297,7 @@ export class VisualFX {
       const emitStrength = Math.max(driftEmit, this.winter ? 0 : brakeEmit * 0.6, powder);
 
       if (emitStrength > 0.08) {
-        const rate = 18 + emitStrength * 38; // puffs per second (across both rear wheels)
+        const rate = 26 + emitStrength * 60; // puffs per second (across both rear wheels)
         this.emitAccum += dt * rate;
 
         let sideToggle = 0;
@@ -308,7 +308,9 @@ export class VisualFX {
           this.tmpWorld
             .copy(carPos)
             .addScaledVector(this.tmpFwd, -1.28)
-            .addScaledVector(this.tmpRight, side);
+            .addScaledVector(this.tmpRight, side)
+            // Spread along the way driven since the last frame, so the plume has no gaps.
+            .addScaledVector(carVel, -dt * Math.random());
           this.spawnPuff(this.tmpWorld, carVel, Math.min(1.0, emitStrength));
         }
       } else {

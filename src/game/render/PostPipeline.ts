@@ -47,6 +47,7 @@ export class PostPipeline {
   ambientOcclusion = true;
   motionBlur = true;
   lastDrawCalls = 0;
+  private autoGain = 1;
   lastTriangles = 0;
 
   private readonly sceneRT: THREE.WebGLRenderTarget;
@@ -390,7 +391,7 @@ export class PostPipeline {
           col += texture2D(uBloom, vUv).rgb * uBloomStrength;
 
           vec2 q = (vUv - 0.5) * vec2(uAspect * 0.62, 1.0);
-          col *= 1.0 - 0.42 * smoothstep(0.12, 0.95, dot(q, q) * 1.55);
+          col *= 1.0 - 0.30 * smoothstep(0.16, 1.0, dot(q, q) * 1.55);
 
           col = film(col * uExposure);
           // Grade: gently cooler shadows, warmer lights, a touch of separation.
@@ -489,12 +490,19 @@ export class PostPipeline {
     this.prevViewProj.copy(this.viewProj);
     // A 1/140 s shutter whatever the frame rate.
     f.uBlur.value = this.motionBlur && this.hasHistory ? Math.min(1, 1 / 140 / Math.max(dt, 1 / 240)) : 0;
-    this.hasHistory = true;
     const inv = f.uCarInv.value as THREE.Matrix4[];
     const n = Math.min(sharpCars.length, MAX_SHARP_CARS);
     for (let i = 0; i < n; i++) inv[i].copy(sharpCars[i].matrixWorld).invert();
     f.uCarCount.value = n;
-    f.uExposure.value = settings.exposure;
+    // Like a camera on automatic: opens up when the low sun is behind it.
+    const flatLook = Math.hypot(look.x, look.z) || 1;
+    const sun = this.sky.uSunDir.value;
+    const sunFlat = Math.hypot(sun.x, sun.z) || 1;
+    const intoSun = (look.x * sun.x + look.z * sun.z) / (flatLook * sunFlat);
+    const wanted = 1 + 0.42 * THREE.MathUtils.smoothstep(-intoSun, -0.75, 0.35) * (1 - this.sky.uNight.value);
+    this.autoGain += (wanted - this.autoGain) * (this.hasHistory ? 1 - Math.exp(-dt * 1.6) : 1);
+    f.uExposure.value = settings.exposure * this.autoGain;
+    this.hasHistory = true;
     f.uBloomStrength.value = settings.bloomStrength;
     f.uHaze.value = settings.hazeDensity;
     f.uWarmth.value = settings.warmth;

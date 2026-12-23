@@ -44,6 +44,8 @@ export interface TrackMeta {
     boats?: PropInstanceMeta[];
     benches?: PropInstanceMeta[];
     banners?: PropInstanceMeta[];
+    bays?: PropInstanceMeta[];
+    clutter?: PropInstanceMeta[];
   };
 }
 

@@ -153,7 +153,7 @@ export function applySurface(mat: THREE.MeshStandardMaterial, maps: SurfaceMaps,
       varying vec3 vSurfW;
       varying vec2 vSurfUv;
       ${SURFACE_NOISE_GLSL}
-      ${o.extraUniforms ? Object.keys(o.extraUniforms).map((k) => (o.extraUniforms![k].value instanceof THREE.Texture ? `uniform sampler2D ${k};` : `uniform float ${k};`)).join('\n') : ''}`
+      ${o.extraUniforms ? Object.keys(o.extraUniforms).map((k) => (o.extraUniforms![k].value instanceof THREE.Texture ? `uniform sampler2D ${k};` : o.extraUniforms![k].value instanceof THREE.Vector4 ? `uniform vec4 ${k};` : `uniform float ${k};`)).join('\n') : ''}`
     );
     fs = takeOverChunk(
       fs,
@@ -161,6 +161,7 @@ export function applySurface(mat: THREE.MeshStandardMaterial, maps: SurfaceMaps,
       'USE_MAP',
       `
       float surfRough = uSurfRough;
+      float surfBump = 1.0;
       vec2 surfP = abs(vNormal.y) > -1.0 ? vSurfW.xz + vSurfW.y * 0.7 : vSurfW.xz;
       ${o.color ? 'diffuseColor.rgb = uSurfTint * clamp(dot(diffuseColor.rgb, vec3(0.3333)) / max(dot(textureLod(map, vec2(0.5), 12.0).rgb, vec3(0.3333)), 0.001), 0.0, 2.2);' : 'diffuseColor.rgb *= uSurfTint;'}
       ${
@@ -174,6 +175,10 @@ export function applySurface(mat: THREE.MeshStandardMaterial, maps: SurfaceMaps,
       diffuseColor.rgb *= 1.0 + (macroN - 0.5) * 2.0 * uSurfMacro;
       ${o.extra ?? ''}
       `
+    );
+    fs = fs.replace(
+      '#include <normal_fragment_maps>',
+      '#define normalScale (normalScale * surfBump)\n#include <normal_fragment_maps>\n#undef normalScale'
     );
     shader.fragmentShader = fs.replace(
       '#include <roughnessmap_fragment>',

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { SurfaceLibrary, applySurface, makeRaceLineTexture } from './render/Surfaces';
 import { StreetLife, createBannerAtlas, createNettingTexture } from './render/StreetLife';
 import { QUALITY_LEVELS, QualityGovernor } from './render/QualityGovernor';
+import { bakeStreetField } from './render/StreetField';
 import { Vegetation } from './render/Vegetation';
 import { WorldMaterials } from './render/WorldMaterials';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -969,7 +970,7 @@ export class GoldenHourScene {
     const gantryFasciaTex = this.createGantryFasciaTexture();
     const chevronTex = this.createChevronTexture();
 
-    const world = new WorldMaterials(surfaces, meta.totalLength, this.maxAnisotropy);
+    const world = new WorldMaterials(surfaces, meta.totalLength, this.maxAnisotropy, bakeStreetField(meta.points));
     this.world = world;
     // Key by Material instance (WeakSet), NEVER by material name string, so shared names across GLBs are all enhanced!
     const seenMaterials = new WeakSet<THREE.Material>();
