@@ -135,6 +135,8 @@ float snowCoverage(vec3 wp, vec3 wn, vec2 uv0) {
 #elif SNOW_KIND == 4
   return smoothstep(0.6, 0.9, up) * smoothstep(0.42, 0.72, n + nFine * 0.25) * 0.85;
 #else
+  // Rounded-off normals hide flat tops such as the barrier rail, so look at the real face as well.
+  up = max(up, normalize(cross(dFdx(wp), dFdy(wp))).y);
   return smoothstep(0.55, 0.85, up) * clamp(0.72 + n * 0.38, 0.0, 1.0);
 #endif
 }
@@ -168,8 +170,9 @@ export function patchMaterialForSnow(mat: THREE.Material, uniforms: SnowUniforms
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n#define SNOW_KIND ${kind}\n${SNOW_COMMON_GLSL}`)
       .replace(
-        '#include <map_fragment>',
-        `#include <map_fragment>
+        // After the per-instance colour, or snow on a red car would be red.
+        '#include <color_fragment>',
+        `#include <color_fragment>
         float snowCov = 0.0;
         if (uSnow > 0.001) {
           snowCov = snowCoverage(vSnowWPos, normalize(vSnowWN), vSnowUv) * uSnow;

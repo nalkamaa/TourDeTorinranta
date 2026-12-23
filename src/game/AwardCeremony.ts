@@ -89,6 +89,23 @@ function makeTrophy(): THREE.Group {
   return trophy;
 }
 
+let spark: THREE.CanvasTexture | null = null;
+/** Soft round spark for the fireworks. */
+function sparkTexture(): THREE.CanvasTexture {
+  if (spark) return spark;
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.35, 'rgba(255,255,255,0.75)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 32, 32);
+  spark = new THREE.CanvasTexture(c);
+  return spark;
+}
+
 /**
  * Kids Cup award ceremony: a three-step podium on the start straight with the champion's 911 on
  * top, a golden trophy, falling confetti and fireworks, while the camera slowly sweeps the scene.
@@ -287,6 +304,7 @@ export class AwardCeremony {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     const mat = new THREE.PointsMaterial({
+        map: sparkTexture(),
       size: 0.55,
       vertexColors: true,
       transparent: true,
