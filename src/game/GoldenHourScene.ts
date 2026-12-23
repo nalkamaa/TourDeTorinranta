@@ -1,6 +1,7 @@
 import type { CarPaint, PaintFinish } from './Garage';
 import * as THREE from 'three';
 import { SurfaceLibrary, applySurface, makeRaceLineTexture } from './render/Surfaces';
+import { StreetLife, createBannerAtlas, createNettingTexture } from './render/StreetLife';
 import { Vegetation } from './render/Vegetation';
 import { WorldMaterials } from './render/WorldMaterials';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -147,6 +148,7 @@ export class GoldenHourScene {
 
   private carRig: CarRig | null = null;
   private vegetation: Vegetation | null = null;
+  private streetLife: StreetLife | null = null;
   private world: WorldMaterials | null = null;
   private readonly windowEmissiveMats: Array<{ mat: THREE.MeshStandardMaterial; baseIntensity: number }> = [];
   private lampGlowMat: THREE.MeshStandardMaterial | null = null;
@@ -946,12 +948,13 @@ export class GoldenHourScene {
     const loader = new GLTFLoader();
     const textures = new THREE.TextureLoader();
     const surfaces = new SurfaceLibrary();
-    const [trackGltf, lmGltf, cityGltf, propsGltf, carGltf, treesGltf, leafMap, leafNormal] = await Promise.all([
+    const [trackGltf, lmGltf, cityGltf, propsGltf, carGltf, lifeGltf, treesGltf, leafMap, leafNormal] = await Promise.all([
       loader.loadAsync('./models/oulu_track.glb'),
       loader.loadAsync('./models/oulu_landmarks.glb'),
       loader.loadAsync('./models/oulu_city.glb'),
       loader.loadAsync('./models/oulu_props.glb'),
       loader.loadAsync('./models/porsche_911.glb'),
+      loader.loadAsync('./models/oulu_life.glb'),
       loader.loadAsync('./models/oulu_trees.glb'),
       textures.loadAsync('./textures/foliage_col.webp'),
       textures.loadAsync('./textures/foliage_nor.webp'),
@@ -999,6 +1002,17 @@ export class GoldenHourScene {
         std.polygonOffset = true;
         std.polygonOffsetFactor = -1;
         std.polygonOffsetUnits = -2;
+        std.needsUpdate = true;
+      } else if (std.name === 'Mat_BarrierBanner') {
+        std.color.set('#ffffff');
+        std.map = createBannerAtlas(this.maxAnisotropy);
+        std.needsUpdate = true;
+      } else if (std.name === 'Mat_FenceMesh') {
+        std.color.set('#8a8f94');
+        std.map = createNettingTexture(this.maxAnisotropy);
+        std.transparent = true;
+        std.depthWrite = false;
+        std.side = THREE.DoubleSide;
         std.needsUpdate = true;
       } else if (std.name === 'Mat_BrakeBoard100') {
         std.color.set('#ffffff');
@@ -1170,11 +1184,13 @@ export class GoldenHourScene {
     applySurface(brownBark, surfaces.get('rubble'), { repeat: [1, 0.35], color: '#4a3d31', normal: 1.2, macro: 0, key: 'bark' });
     this.vegetation = new Vegetation(treesGltf, meta.props.trees, leafMap, leafNormal, birchBark, brownBark, this.snowUniforms);
     this.scene.add(this.vegetation.group);
+    this.streetLife = new StreetLife(lifeGltf, meta.props, this.maxAnisotropy);
+    this.scene.add(this.streetLife.group);
     this.spawnInstancedProps(propsGltf.scene, 'Prop_Lamp', meta.props.lamps, false);
     this.spawnInstancedProps(propsGltf.scene, 'Prop_Bollard', meta.props.bollards, false);
 
     // Winter snow cover for the whole world (not the cars): patched once, toggled by a uniform.
-    for (const root of [trackGltf.scene, lmGltf.scene, cityGltf.scene, propsGltf.scene]) {
+    for (const root of [trackGltf.scene, lmGltf.scene, cityGltf.scene, propsGltf.scene, this.streetLife.group]) {
       patchWorldForSnow(root, this.snowUniforms);
     }
     this.scene.add(this.snowfall.points);
@@ -1405,6 +1421,7 @@ export class GoldenHourScene {
 
     this.skyUniforms.uSkyTime.value = timeSec;
     this.vegetation?.update(timeSec, this.camera.position);
+    this.streetLife?.update(timeSec, this.camera.position);
     this.snowfall.update(timeSec, this.camera, this.renderer.domElement.height);
 
     const keyDir = this.keyLightDir;

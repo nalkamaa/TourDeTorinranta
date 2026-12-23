@@ -107,21 +107,21 @@ def field(p, ridge=False):
     return smin(body, cabin, 0.045)
 
 
-def gradient(p, e=2e-3):
+def gradient(p, e=2e-3, f=field):
     g = np.zeros_like(p)
     for k in range(3):
         d = np.zeros(3)
         d[k] = e
-        g[..., k] = field(p + d) - field(p - d)
+        g[..., k] = f(p + d) - f(p - d)
     # The two halves meet flat in the middle.
     g[np.abs(p[..., 0]) < 1e-4, 0] = 0.0
     return g / np.maximum(np.linalg.norm(g, axis=-1, keepdims=True), 1e-9)
 
 
-def project(p, steps=3):
+def project(p, steps=3, f=field):
     for _ in range(steps):
-        g = gradient(p)
-        p = p - g * field(p)[..., None] * 1.05
+        g = gradient(p, f=f)
+        p = p - g * f(p)[..., None] * 1.05
     return p
 
 
@@ -290,17 +290,17 @@ class Shell:
             self.lab += [wall_label, wall_label]
 
 
-def base_shell(cell=0.02, target=9000):
+def base_shell(cell=0.02, target=9000, f=field, lo=(-0.08, -2.44, 0.05), hi=(1.04, 2.36, 1.36)):
     """Even, light mesh of the right half of F = 0."""
-    lo, hi = np.array([-0.08, -2.44, 0.05]), np.array([1.04, 2.36, 1.36])
+    lo, hi = np.array(lo), np.array(hi)
     n = ((hi - lo) / cell).astype(int) + 1
     ax = [lo[k] + np.arange(n[k]) * cell for k in range(3)]
     grid = np.stack(np.meshgrid(*ax, indexing="ij"), axis=-1)
-    f = np.empty(grid.shape[:3])
+    val = np.empty(grid.shape[:3])
     for i in range(n[0]):
         q = grid[i].copy()
-        f[i] = field(q)
-    verts, tris, _, _ = marching_cubes(f, 0.0, spacing=(cell,) * 3)
+        val[i] = f(q)
+    verts, tris, _, _ = marching_cubes(val, 0.0, spacing=(cell,) * 3)
     verts = verts + lo
     me = bpy.data.meshes.new("tmp_shell")
     me.from_pydata([tuple(v) for v in verts], [], [tuple(int(i) for i in t) for t in tris])
@@ -314,15 +314,15 @@ def base_shell(cell=0.02, target=9000):
     v = np.array([p.co[:] for p in ev.vertices])
     t = np.array([lt.vertices[:] for lt in ev.loop_triangles])
     bpy.data.objects.remove(ob)
-    v = project(v)
+    v = project(v, f=f)
     # Outward winding.
     nrm = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
-    if (nrm * gradient(v[t].mean(axis=1))).sum() < 0:
+    if (nrm * gradient(v[t].mean(axis=1), f=f)).sum() < 0:
         t = t[:, ::-1]
     return Shell(v, t)
 
 
-def to_object(shell, name, label_mats, mats, smooth_labels, col=None):
+def to_object(shell, name, label_mats, mats, smooth_labels, f=field):
     """Mirror the half shell and write it as one object. label_mats: label -> index in mats."""
     P = np.array(shell.v)
     T = np.array(shell.t)
@@ -348,7 +348,7 @@ def to_object(shell, name, label_mats, mats, smooth_labels, col=None):
     used, inv = np.unique(F, return_inverse=True)
     F = inv.reshape(-1, 3)
     V = V[used]
-    G = gradient(np.abs(V) * np.array([1, 0, 0]) + V * np.array([0, 1, 1]))
+    G = gradient(np.abs(V) * np.array([1, 0, 0]) + V * np.array([0, 1, 1]), f=f)
     G[:, 0] *= np.where(V[:, 0] < 0, -1, 1)
 
     me = bpy.data.meshes.new(name)

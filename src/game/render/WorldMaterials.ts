@@ -15,8 +15,8 @@ const BARRIER_GLSL = /* glsl */ `
   diffuseColor.rgb *= 1.0 - 0.72 * joint;
   diffuseColor.rgb *= 0.86 + 0.26 * sHash(vec2(floor(bAlong / 4.0 + 0.5), 7.0));
   // Tyre scuffs, rain marks and road dirt.
-  float scuff = smoothstep(0.66, 0.92, sNoise(vec2(bAlong * 0.33, 1.0)) * 0.75 + 0.35 * sNoise(vec2(bAlong * 2.1, bUp * 26.0)));
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03), scuff * 0.55 * (1.0 - joint));
+  float scuff = smoothstep(0.66, 0.92, sNoise(vec2(bAlong * 0.33, 1.0)) * 0.75 + 0.35 * sNoise(vec2(bAlong * 2.1, bUp * 9.0)));
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03), scuff * 0.32 * (1.0 - joint));
   diffuseColor.rgb *= 1.0 - 0.30 * smoothstep(0.45, 0.9, sNoise(vec2(bAlong * 5.0, bUp * 0.6)));
 `;
 
@@ -77,7 +77,7 @@ export class WorldMaterials {
         set('rubble', { repeat: box(2.6), tint: [0.95, 0.92, 0.9], normal: 1.0, macro: 0.25 });
         return true;
       case 'Mat_GraniteCurb':
-        set('granite', { repeat: [1.6, 2.2], color: '#77726c', normal: 0.8, macro: 0.25, extra: `
+        set('granite', { repeat: [1.6, 2.2], color: '#9a948c', normal: 0.8, macro: 0.25, extra: `
           float cAlong = (1.0 - vSurfUv.y) / 0.25;
           float cJoint = smoothstep(0.5 - 0.012 - fwidth(cAlong), 0.5 - 0.004, abs(fract(cAlong / 1.0) - 0.5));
           diffuseColor.rgb *= (1.0 - 0.6 * cJoint) * (0.8 + 0.35 * sHash(vec2(floor(cAlong + 0.5), 3.0)));` });

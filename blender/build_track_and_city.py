@@ -27,6 +27,7 @@ from mathutils import Vector, Matrix
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import facades  # noqa: E402
+import street_life  # noqa: E402
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
@@ -40,6 +41,8 @@ os.makedirs(MODELS_DIR, exist_ok=True)
 
 random.seed(42)
 
+CITY_RINGS = []  # building footprints
+CITY_PARKS = []  # ((x, y), (size x, size y), angle)
 ISLAND_HOUSES = []  # (x, y) of cottages and far-bank blocks, kept free of forest
 
 
@@ -713,6 +716,7 @@ def build_track(frames, total_len, col_track):
 
     # Upgraded Motorsport FIA Catch-Fence (tight posts + 5 tension cables + intermediate vertical mesh ribs!)
     bm_fence = bmesh.new()
+    lat_net = lambda sg: sg * (barrier_offset + 0.25)  # noqa: E731
     fence_mask = {1.0: [False] * n, -1.0: [False] * n}
     for w_i in heavy_braking_wps:
         apex_i = wp_frames[w_i]
@@ -752,6 +756,42 @@ def build_track(frames, total_len, col_track):
                 pm = (f0["pos"] + f0["right"] * lat_f).lerp(f1["pos"] + f1["right"] * lat_f, 0.50) + Vector((0, 0, curb_h + 2.04))
                 add_box_bm(bm_fence, 0, pm, (0.032, 0.032, 1.80), ang_f)
     create_mesh_obj("Track_CatchFence", bm_fence, col_track, mat_catch_fence)
+
+    # Chain-link netting between the posts and printed banners along the barrier (UVs in metres / panels).
+    mat_net = make_mat("Mat_FenceMesh", (0.5, 0.5, 0.5), roughness=0.5, metallic=0.6)
+    mat_banner = make_mat("Mat_BarrierBanner", (0.8, 0.8, 0.8), roughness=0.6)
+    bm_net, bm_ban = bmesh.new(), bmesh.new()
+    uv_net, uv_ban = bm_net.loops.layers.uv.new("UVMap"), bm_ban.loops.layers.uv.new("UVMap")
+
+    def strip(bm, uv, pts, uvs):
+        fc = bm.faces.new([bm.verts.new(p) for p in pts])
+        for lp, q in zip(fc.loops, uvs):
+            lp[uv].uv = q
+
+    for sign in (-1.0, 1.0):
+        for i in range(n):
+            j = (i + 1) % n
+            f0, f1 = frames[i], frames[j]
+            up = Vector((0, 0, 1))
+            if fence_mask[sign][i] and fence_mask[sign][j]:
+                a0, a1 = f0["pos"] + f0["right"] * lat_net(sign), f1["pos"] + f1["right"] * lat_net(sign)
+                w = (a1 - a0).length
+                strip(bm_net, uv_net, [a0 + up * (curb_h + 0.95), a1 + up * (curb_h + 0.95), a1 + up * (curb_h + 2.96), a0 + up * (curb_h + 2.96)], [(0, 0), (w, 0), (w, 2.01), (0, 2.01)])
+            dressed = fence_mask[sign][i] or (i // 9) % 5 == 2
+            if dressed and i % 3 != 2:
+                lo, hi = barrier_offset + 0.105, barrier_offset + 0.150
+                p = [f["pos"] + f["right"] * sign * la + up * (curb_h + z) for f, la, z in ((f0, lo, 0.255), (f1, lo, 0.255), (f1, hi, 0.690), (f0, hi, 0.690))]
+                inset = (p[1] - p[0]) * 0.02
+                p = [p[0] + inset, p[1] - inset, p[2] - inset, p[3] + inset]
+                p = [q - f0["right"] * sign * 0.022 for q in p]
+                row = ((i // 3) * 5 + (3 if sign > 0 else 0)) % 8
+                v0, v1 = 1 - (row + 1) / 8, 1 - row / 8
+                quad = [(0, v0), (1, v0), (1, v1), (0, v1)]
+                if sign > 0:  # read from the track side
+                    p = [p[1], p[0], p[3], p[2]]
+                strip(bm_ban, uv_ban, p, quad)
+    create_mesh_obj("Track_FenceMesh", bm_net, col_track, mat_net)
+    create_mesh_obj("Track_BarrierBanners", bm_ban, col_track, mat_banner)
 
     # Corner FIA apex kerbs + Start/Finish Straight red-and-white kerbs (concept_01!)
     bm_kerb = bmesh.new()
@@ -959,32 +999,6 @@ def build_track(frames, total_len, col_track):
         add_gbox(3, -0.46, ly, 4.72, 0.05, 0.26, 0.22)
         add_gbox(4, -0.46, ly, 4.40, 0.05, 0.26, 0.22)
 
-    # Clean "OULU STREET GP" barrier branding panels along Kauppatori start straight (concept_01!)
-    for b_off in (-5, -1, 4, 9, 14):
-        bi = (b_off + n) % n
-        bf = frames[bi]
-        for side_s in (-1.0, 1.0):
-            # Sit flush 2 cm proud of inner Jersey barrier upper wall facing inward toward track
-            lat_b = side_s * (barrier_offset + 0.06)
-            pc = bf["pos"] + bf["right"] * lat_b + Vector((0, 0, curb_h + 0.50))
-            inward_n = -side_s * bf["right"]
-            # Panel horizontal axis along tangent so text reads cleanly along barrier
-            # Right-hand rule: (p1-p0) x (p2-p1) == inward_n
-            # When side_s = -1 (left barrier, inward = +right): u_dir = +tang -> tang x Z = +right!
-            # When side_s = +1 (right barrier, inward = -right): u_dir = -tang -> (-tang) x Z = -right!
-            u_dir = bf["tang"] * (-side_s)
-            hw_p, hh_p = 1.65, 0.22
-            p0 = pc - u_dir * hw_p - Vector((0, 0, hh_p)) + inward_n * 0.025
-            p1 = pc + u_dir * hw_p - Vector((0, 0, hh_p)) + inward_n * 0.025
-            p2 = pc + u_dir * hw_p + Vector((0, 0, hh_p)) + inward_n * 0.025
-            p3 = pc - u_dir * hw_p + Vector((0, 0, hh_p)) + inward_n * 0.025
-            fp = bm_gan.faces.new([bm_gan.verts.new(p) for p in (p0, p1, p2, p3)])
-            fp.material_index = 1
-            fp.loops[0][uv_gan].uv = (0.0, 0.0)
-            fp.loops[1][uv_gan].uv = (1.0, 0.0)
-            fp.loops[2][uv_gan].uv = (1.0, 1.0)
-            fp.loops[3][uv_gan].uv = (0.0, 1.0)
-
     create_mesh_obj(
         "Track_StartGantry", bm_gan, col_track,
         [mat_gantry, mat_gantry_fascia, mat_barrier_accent, mat_gantry_glow, mat_gantry_green, mat_barrier_conc],
@@ -1010,17 +1024,13 @@ def build_track(frames, total_len, col_track):
         front_rail = gs_pos + f["right"] * (side * -0.15) + Vector((0, 0, 1.15))
         add_box_bm(bm_gs, 5, front_rail, (gs_len, 0.09, 0.12), gs_ang)
 
-        # 5 stepped seating tiers with varied crowd strip accents
+        # 5 stepped seating tiers (the spectators are placed by street_life.py)
         for tier in range(5):
             lat_off = 0.30 + tier * 0.85
             tz = 0.78 + tier * 0.54
             c_world = gs_pos + f["right"] * (side * lat_off) + Vector((0, 0, tz))
             add_box_bm(bm_gs, 3, c_world - Vector((0, 0, 0.20)), (gs_len, 0.88, 0.30), gs_ang)
             add_box_bm(bm_gs, 1 if tier % 2 == 0 else 2, c_world + Vector((0, 0, 0.04)), (gs_len - 0.5, 0.52, 0.20), gs_ang)
-            for seg in range(-3, 4):
-                if (tier + seg) % 2 == 0:
-                    sp = c_world + f["tang"] * (seg * (gs_len / 8.0)) + Vector((0, 0, 0.32))
-                    add_box_bm(bm_gs, 4 if (tier * 3 + seg) % 3 != 0 else 2, sp, (1.85, 0.34, 0.42), gs_ang)
 
         # Open steel truss framing (NO solid brown rear box!) + cantilevered roof rafters
         n_cols = 7
@@ -1425,6 +1435,7 @@ def build_city(frames, col_city, gs_clear_zones):
         ((-32.0, -184.0), (74.0, 44.0), rot_ang, True),    # Rotuaari South Green Park (softens 08a void!)
     ]
     for (px, py), (sx, sy), ang, add_paths in parks:
+        CITY_PARKS.append(((px, py), (sx, sy), ang))
         add_terrain_conforming_patch(bm_env, 1, (px, py), (sx, sy), ang, frames, dz=-0.06, sub_u=6, sub_v=4, uv_scale=10.0, clip_track_dist=8.2)
         if add_paths:
             # Crisscrossing Nordic gravel paths cleanly +4.5 cm above park grass (clip_track_dist=8.6 avoids asphalt!)
@@ -1651,6 +1662,7 @@ def build_city(frames, col_city, gs_clear_zones):
                 if point_in_poly_2d(sx2, sy2, ring):
                     facades.add_plain_box(bm_bldg, 0, (sx2, sy2, z1 + 0.75), (1.1, 1.0, 1.5), obb_ang, seed, facades.STYLE_TRIM)
 
+        CITY_RINGS.append(ring)
         extruded_count += 1
 
     # 1) Clustered historic Pikisaari wooden artist cottages & waterfront tar warehouses (concept_05 right, 02a, 08a!)
@@ -1747,6 +1759,7 @@ def build_city(frames, col_city, gs_clear_zones):
         z_wall = gz_in + 1.0
         facades.add_shell(bm_bldg, 0, facades.box_ring(ix, iy, iw, idp, ang), gz_in - 0.7, gz_in + 0.2, z_wall + ih, seed, style, eaves=True)
         add_hipped_roof_bm(bm_bldg, 2, (ix, iy, z_wall + ih), (iw + 1.0, idp + 1.0, 3.4), ang)
+        CITY_RINGS.append(facades.box_ring(ix, iy, iw, idp, ang))
         bldg_bboxes.append((ix - iw * 0.55 - 1.5, ix + iw * 0.55 + 1.5, iy - idp * 0.55 - 1.5, iy + idp * 0.55 + 1.5))
 
     create_mesh_obj("City_BuildingBlocks", bm_bldg, col_city, bldg_mats)
@@ -1758,9 +1771,6 @@ def build_city(frames, col_city, gs_clear_zones):
 # 3. Organic Instanced Props (oulu_props.glb) + Placement Metadata
 # ---------------------------------------------------------------------------
 def build_props_and_placements(frames, total_len, col_props, bldg_bboxes, gs_clear_zones):
-    mat_birch = make_mat("Mat_BirchTrunk", (0.85, 0.83, 0.79), roughness=0.84)
-    mat_foliage = make_mat("Mat_AutumnFoliage", (0.28, 0.41, 0.16), roughness=0.82)
-    mat_foliage_gold = make_mat("Mat_AutumnFoliageGold", (0.62, 0.48, 0.16), roughness=0.80)
     mat_pole = make_mat("Mat_LampPole", (0.20, 0.22, 0.25), roughness=0.40, metallic=0.82)
     mat_bulb = make_mat(
         "Mat_LampGlow", (1.0, 0.78, 0.36), roughness=0.15,
@@ -1768,77 +1778,6 @@ def build_props_and_placements(frames, total_len, col_props, bldg_bboxes, gs_cle
     )
     mat_bollard = make_mat("Mat_QuayBollard", (0.16, 0.15, 0.15), roughness=0.58, metallic=0.65)
     mat_granite = make_mat("Mat_Granite", (0.45, 0.44, 0.42), roughness=0.80)
-
-    # 1) Airy, Graceful Nordic Silver Birch (Prop_Tree — natural slender branching crown, NO clay lollipop blob!)
-    # Lean ~720 tris (down from 1,436!) -> realistic daylight-filtered birch silhouette + higher WebGL2 FPS!
-    bm_t = bmesh.new()
-    uv_t = bm_t.loops.layers.uv.new("UVMap")
-    # Graceful tall slender white-bark birch stem (6.9m tall, natural slight S-sway)
-    trunk_pts = [
-        (Vector((0.00,  0.00, -0.18)), 0.165),
-        (Vector((0.05, -0.02,  1.65)), 0.115),
-        (Vector((-0.04, 0.04,  3.35)), 0.082),
-        (Vector((0.03, -0.02,  5.05)), 0.052),
-        (Vector((0.01,  0.02,  6.75)), 0.020),
-    ]
-    for k in range(len(trunk_pts) - 1):
-        add_tube_segment_bm(bm_t, 0, trunk_pts[k][0], trunk_pts[k + 1][0], trunk_pts[k][1], trunk_pts[k + 1][1], segs=6, cap=(k == len(trunk_pts) - 2))
-
-    # 8 slender ascending & gracefully arching silver-birch boughs radiating asymmetrically
-    branches = [
-        (Vector(( 0.02,  0.00, 2.30)), Vector(( 1.35,  0.65, 4.10)), 0.054, 0.016),
-        (Vector((-0.02,  0.03, 2.65)), Vector((-1.30,  0.80, 4.45)), 0.050, 0.016),
-        (Vector((-0.03,  0.02, 3.00)), Vector((-1.05, -1.18, 4.75)), 0.048, 0.015),
-        (Vector(( 0.01, -0.01, 3.35)), Vector(( 1.12, -1.02, 5.15)), 0.046, 0.015),
-        (Vector(( 0.02,  0.01, 3.95)), Vector(( 0.92,  0.96, 5.75)), 0.040, 0.013),
-        (Vector((-0.01,  0.00, 4.25)), Vector((-0.95, -0.58, 6.05)), 0.038, 0.013),
-        (Vector(( 0.02, -0.01, 4.85)), Vector(( 0.65, -0.62, 6.55)), 0.032, 0.012),
-        (Vector(( 0.00,  0.02, 5.20)), Vector((-0.62,  0.55, 6.85)), 0.028, 0.011),
-    ]
-    for bp0, bp1, br0, br1 in branches:
-        add_tube_segment_bm(bm_t, 0, bp0, bp1, br0, br1, segs=5, cap=True)
-
-    # 13 airy smooth-shaded subdivisions=2 organic foliage boughs scattered along diverging branches
-    # Soft natural leaf-cloud billows (~1,080 tris — zero sharp origami crystals, still lighter than baseline 1,436 tris!)
-    canopy_clusters = [
-        # (x, y, z, sx, sy, sz, mat_idx, phase)
-        ( 0.08,  0.04, 7.15, 0.72, 0.66, 0.68, 1, 0.3),   # airy crown top
-        (-0.62,  0.52, 6.60, 0.76, 0.70, 0.64, 2, 1.1),   # dappled upper left
-        ( 0.68, -0.56, 6.35, 0.76, 0.68, 0.62, 1, 2.0),   # upper right
-        ( 0.96,  0.88, 5.65, 0.84, 0.76, 0.68, 1, 4.4),   # branch 5 airy outer spray
-        (-0.98, -0.60, 5.85, 0.82, 0.76, 0.66, 1, 5.1),   # branch 6 outer spray
-        ( 1.18, -1.00, 5.10, 0.86, 0.78, 0.70, 2, 0.8),   # branch 4 sunlit golden spray
-        (-1.08, -1.14, 4.70, 0.88, 0.80, 0.72, 1, 1.7),   # branch 3 outer weeping bough
-        (-1.30,  0.80, 4.45, 0.90, 0.82, 0.74, 1, 2.5),   # branch 2 outer weeping bough
-        ( 1.34,  0.62, 4.15, 0.90, 0.82, 0.74, 1, 3.3),   # branch 1 outer weeping bough
-        ( 0.05, -0.75, 5.30, 0.76, 0.72, 0.64, 1, 5.6),   # mid-back bough
-        (-0.12,  0.82, 5.05, 0.76, 0.72, 0.64, 2, 0.5),   # mid-front dappled bough
-        ( 1.36, -0.05, 3.60, 0.76, 0.70, 0.76, 1, 1.4),   # lower right weeping skirt
-        (-1.32,  0.15, 3.70, 0.78, 0.72, 0.78, 1, 2.2),   # lower left weeping skirt
-    ]
-    for cx, cy, cz, sx, sy, sz, mat_i, ph in canopy_clusters:
-        res = bmesh.ops.create_icosphere(bm_t, subdivisions=2, radius=1.0)
-        for v in res["verts"]:
-            ux, uy, uz = v.co.x, v.co.y, v.co.z
-            # Soft organic billow waves (smooth & natural, zero faceted crystal spikes!)
-            disp = (
-                1.0
-                + 0.14 * math.sin(ux * 3.4 + ph) * math.cos(uy * 3.0 - ph)
-                + 0.10 * math.sin(uz * 3.8 + ux * 2.5 + ph * 1.7)
-            )
-            droop = 1.0 + (0.20 if uz < 0 else 0.0) * (-uz)
-            v.co.x = ux * sx * disp + cx
-            v.co.y = uy * sy * disp + cy
-            v.co.z = uz * sz * disp * droop + cz
-        cluster_faces = set()
-        for v in res["verts"]:
-            for f in v.link_faces:
-                f.material_index = mat_i
-                f.normal_update()
-                cluster_faces.add(f)
-        apply_box_uvs(cluster_faces, uv_t, scale=2.0)
-
-    create_mesh_obj("Prop_Tree", bm_t, col_props, [mat_birch, mat_foliage, mat_foliage_gold], smooth=True)
 
     # 2) Refined Nordic Streetlamp (Prop_Lamp: stepped base, tapered pole, curved swan-neck arm, cobra hood, glowing lens)
     bm_l = bmesh.new()
@@ -2057,7 +1996,11 @@ def build_props_and_placements(frames, total_len, col_props, bldg_bboxes, gs_cle
         bollards.append({"pos": b2t_vec(bp.x, bp.y, 1.56), "yaw": round(shore_yaw, 4), "scale": 1.0})
 
     print(f"[Props] Lamps: {len(lamps)}, Trees: {len(trees)}, Bollards: {len(bollards)}")
-    return {"trees": trees, "lamps": lamps, "bollards": bollards}
+    life = street_life.place(
+        frames, CITY_RINGS, trees, lamps, CITY_PARKS, b2t_vec, sample_ground_z,
+        lambda x, y: min_dist_to_track(x, y, frames), is_on_mainland_land, point_in_poly_2d, quay_distance,
+    )
+    return {"trees": trees, "lamps": lamps, "bollards": bollards, **life}
 
 
 def export_collection_glb(col, filepath):
@@ -2071,6 +2014,7 @@ def export_collection_glb(col, filepath):
         export_yup=True,
         export_apply=True,
         export_draco_mesh_compression_enable=False,
+        export_vertex_color="ACTIVE",
     )
     poly_count = sum(len(o.data.polygons) for o in col.objects if o.type == "MESH")
     size_kb = os.path.getsize(filepath) / 1024.0
@@ -2145,8 +2089,11 @@ def main():
     p_track = export_collection_glb(col_track, os.path.join(MODELS_DIR, "oulu_track.glb"))
     p_city = export_collection_glb(col_city, os.path.join(MODELS_DIR, "oulu_city.glb"))
     p_props = export_collection_glb(col_props, os.path.join(MODELS_DIR, "oulu_props.glb"))
-    total_polys = p_track + p_city + p_props
-    print(f"[Total] Track + City + Props = {total_polys} polys (budget < 38,000)")
+    col_life = get_or_create_collection("OuluLife")
+    street_life.build_models(col_life, make_mat)
+    p_life = export_collection_glb(col_life, os.path.join(MODELS_DIR, "oulu_life.glb"))
+    total_polys = p_track + p_city + p_props + p_life
+    print(f"[Total] {total_polys} polys")
     write_track_meta(frames, total_len, prop_placements)
 
 
