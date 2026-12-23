@@ -370,16 +370,16 @@ export class GoldenHourScene {
     const post = this.post.settings;
     post.bloomStrength = night ? 0.16 : 0.10;
     post.bloomThreshold = night ? 0.98 : 1.3;
-    post.exposure = night ? 1.12 : 1.0;
+    post.exposure = night ? 1.25 : 1.0;
     post.warmth = night ? 0 : 1;
     post.hazeDensity = night ? 1 / 2600 : 1 / 1700;
     if (!night) return;
 
     this.sunLight.color.setRGB(0.56, 0.66, 0.96);
-    this.sunLight.intensity = 0.42;
+    this.sunLight.intensity = 0.6;
     this.hemiLight.color.setRGB(0.18, 0.22, 0.36);
     this.hemiLight.groundColor.setRGB(0.030, 0.024, 0.020);
-    this.hemiLight.intensity = 0.42;
+    this.hemiLight.intensity = 0.8;
     this.scene.environmentIntensity = NIGHT_ENV_INTENSITY;
     for (const item of this.windowEmissiveMats) {
       item.mat.emissiveIntensity = Math.min(0.95, item.baseIntensity * 2.9);
@@ -872,51 +872,26 @@ export class GoldenHourScene {
 
   // 3.18 Soft elliptical under-chassis + 4-tire AO contact shadow texture for Porsche 911 grounding
   private createContactShadowTexture(): THREE.CanvasTexture {
+    // Covers 3.2 x 5.9 m around the car.
     const w = 256;
-    const h = 512;
+    const h = 472;
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     const ctx = c.getContext('2d')!;
-    ctx.clearRect(0, 0, w, h);
-
-    // Broad soft chassis belly shadow
-    ctx.save();
-    ctx.translate(w * 0.5, h * 0.5);
-    ctx.scale(1.0, 2.0);
-    const gBody = ctx.createRadialGradient(0, 0, 20, 0, 0, w * 0.48);
-    gBody.addColorStop(0.0, 'rgba(4, 5, 9, 0.72)');
-    gBody.addColorStop(0.58, 'rgba(4, 5, 9, 0.56)');
-    gBody.addColorStop(0.84, 'rgba(4, 5, 9, 0.22)');
-    gBody.addColorStop(1.0, 'rgba(4, 5, 9, 0.0)');
-    ctx.fillStyle = gBody;
-    ctx.beginPath();
-    ctx.arc(0, 0, w * 0.48, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // Tight dark ambient occlusion pools right beneath the 4 tire contact patches
-    const wheels: Array<[number, number]> = [
-      [w * 0.18, h * 0.25],
-      [w * 0.82, h * 0.25],
-      [w * 0.18, h * 0.75],
-      [w * 0.82, h * 0.75],
-    ];
-    for (const [wx, wy] of wheels) {
-      ctx.save();
-      ctx.translate(wx, wy);
-      ctx.scale(0.85, 1.55);
-      const gw = ctx.createRadialGradient(0, 0, 4, 0, 0, 34);
-      gw.addColorStop(0.0, 'rgba(2, 3, 6, 0.72)');
-      gw.addColorStop(0.65, 'rgba(2, 3, 6, 0.30)');
-      gw.addColorStop(1.0, 'rgba(2, 3, 6, 0.0)');
-      ctx.fillStyle = gw;
+    const m = w / 3.2;
+    const patch = (x: number, z: number, sx: number, sz: number, r: number, blur: number, alpha: number) => {
+      ctx.filter = `blur(${blur * m}px)`;
+      ctx.fillStyle = `rgba(5, 6, 9, ${alpha})`;
       ctx.beginPath();
-      ctx.arc(0, 0, 34, 0, Math.PI * 2);
+      ctx.roundRect(w / 2 + (x - sx / 2) * m, h / 2 + (z - sz / 2) * m, sx * m, sz * m, r * m);
       ctx.fill();
-      ctx.restore();
-    }
-
+    };
+    // Sky light cut off around the car, then the deep dark under the floor, then the tyres on the ground.
+    patch(0, 0, 1.95, 4.6, 0.5, 0.26, 0.62);
+    patch(0, 0.02, 1.66, 4.3, 0.4, 0.09, 0.8);
+    for (const x of [-0.79, 0.79]) for (const z of [-1.25, 1.22]) patch(x, z, 0.34, 0.5, 0.1, 0.05, 0.85);
+    ctx.filter = 'none';
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
@@ -1305,13 +1280,13 @@ export class GoldenHourScene {
     });
 
     // Subtle dark AO contact-shadow quad under chassis & 4 tires so Porsche 911 sits firmly planted on asphalt
-    const contactShadowGeo = new THREE.PlaneGeometry(2.38, 4.92);
+    const contactShadowGeo = new THREE.PlaneGeometry(3.2, 5.9);
     contactShadowGeo.rotateX(-Math.PI / 2);
     const contactShadowMat = new THREE.MeshBasicMaterial({
       map: this.createContactShadowTexture(),
       transparent: true,
       depthWrite: false,
-      opacity: 0.84,
+      opacity: 0.92,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -4,

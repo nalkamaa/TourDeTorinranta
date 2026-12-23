@@ -117,9 +117,13 @@ float snowCoverage(vec3 wp, vec3 wn, vec2 uv0) {
   // uv.x runs across the road, uv.y along it (~10 m per unit).
   float along = uv0.y * 10.0;
   float u = uv0.x + (snowNoise(vec2(along * 0.035, 3.1)) - 0.5) * 0.05;
+  // Crumbled rut edges and scattered lumps.
+  u += (snowNoise(vec2(along * 1.7, uv0.x * 46.0)) - 0.5) * 0.022 + (snowNoise(vec2(along * 6.0, uv0.x * 150.0)) - 0.5) * 0.010;
   float edge = max(smoothstep(0.16, 0.03, u), smoothstep(0.84, 0.97, u));
   float d = min(min(abs(u - 0.31), abs(u - 0.42)), min(abs(u - 0.58), abs(u - 0.69)));
-  float rut = smoothstep(0.035, 0.07, d);
+  float rut = smoothstep(0.040, 0.062, d);
+  // Thin streaks of snow dragged into the ruts.
+  rut = max(rut, 0.34 * smoothstep(0.62, 0.85, snowNoise(vec2(along * 0.45, uv0.x * 120.0))));
   float packedSnow = 0.50 + 0.38 * n;
   float cov = mix(rut * packedSnow, 1.0, edge);
   cov *= smoothstep(0.18, 0.46, n + nFine * 0.28 + 0.22);

@@ -240,13 +240,13 @@ def build_twig(kind, bare, rng):
     for pts, r in twigs:
         for i, (a, b) in enumerate(zip(pts[:-1], pts[1:])):
             k0, k1 = 1 - 0.6 * i / len(pts), 1 - 0.6 * (i + 1) / len(pts)
-            grow = 1.35 if bare else 1.0
+            grow = 0.8 if bare else 1.0
             cm.stick(a, b, r * k0 * grow, r * k1 * grow, wood)
     if bare:
         # Finer bare shoots fill the crown a little, with buds.
         for pts, _ in list(twigs):
             for i in range(1, len(pts)):
-                for _ in range(2):
+                for _ in range(4):
                     a = pts[i]
                     d = (pts[i] - pts[i - 1]).normalized()
                     v = (d + Vector((rng.uniform(-0.9, 0.9), rng.uniform(-0.6, 0.4), rng.uniform(-0.4, 0.4)))).normalized()

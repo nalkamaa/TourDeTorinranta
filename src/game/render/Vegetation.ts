@@ -62,8 +62,8 @@ function makeLeafMaterial(map: THREE.Texture, normalMap: THREE.Texture, snow: Sn
         vec2 leafDx = dFdx(vMapUv) * vec2(1536.0, 1024.0);
         vec2 leafDy = dFdy(vMapUv) * vec2(1536.0, 1024.0);
         float leafLod = max(0.0, 0.5 * log2(max(dot(leafDx, leafDx), dot(leafDy, leafDy))));
-        leafTex.a = min(1.0, leafTex.a * (1.0 + leafLod * 0.28));
         bool spruce = vMapUv.x > 0.6667;
+        if (uSnow < 0.5 || spruce) leafTex.a = min(1.0, leafTex.a * (1.0 + leafLod * 0.28));
         diffuseColor *= leafTex;
         if (uSnow < 0.5 || spruce) {
           // Each tree has turned a little more or less towards autumn.
@@ -71,7 +71,14 @@ function makeLeafMaterial(map: THREE.Texture, normalMap: THREE.Texture, snow: Sn
           diffuseColor.rgb *= gold * mix(0.92, 1.1, fract(vTone * 7.3));
         }`
       )
-      .replace('#include <alphatest_fragment>', '#include <alphatest_fragment>\n        float leafCover = diffuseColor.a;')
+      .replace('#include <alphatest_fragment>', /* glsl */ `
+        if (uSnow > 0.5 && !spruce) {
+          // Bare shoots are thinner than a pixel: let the multisampling carry their true coverage.
+          diffuseColor.a = min(1.0, leafTex.a * 1.25);
+          if (diffuseColor.a < 0.06) discard;
+        } else {
+          #include <alphatest_fragment>
+        }`)
       .replace(
         '#include <normal_fragment_begin>',
         // The crown normal is the same seen from either side of a card.
@@ -85,8 +92,8 @@ function makeLeafMaterial(map: THREE.Texture, normalMap: THREE.Texture, snow: Sn
         normal = normalize(tbn * leafN);
         if (uSnow > 0.5) {
           vec3 up = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
-          float lie = smoothstep(-0.1, 0.6, dot(normal, up)) * (spruce ? 0.85 : 0.6);
-          diffuseColor.rgb = mix(diffuseColor.rgb * (spruce ? 0.8 : 1.3), vec3(0.78, 0.82, 0.88), lie);
+          float lie = spruce ? smoothstep(-0.1, 0.6, dot(normal, up)) * 0.85 : 0.28 + 0.30 * smoothstep(-0.6, 0.9, dot(normal, up));
+          diffuseColor.rgb = mix(diffuseColor.rgb * (spruce ? 0.8 : 1.1), vec3(0.78, 0.82, 0.88), lie);
         }`
       )
       .replace(
