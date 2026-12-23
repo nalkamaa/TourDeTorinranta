@@ -1197,7 +1197,7 @@ async function bootstrap(): Promise<void> {
   driftPhysics.setHandlingMode(savedMode);
   carRig = await sceneManager.loadWorldAndCar(track.meta);
   driftScene = new DriftArenaScene(driftTrack, driftLayout, {
-    asphalt: sceneManager.findMaterial('Mat_Asphalt'),
+    asphalt: sceneManager.createArenaAsphalt(),
     barrier: sceneManager.findMaterial('Mat_BarrierConcrete'),
     seawall: sceneManager.findMaterial('Mat_Seawall'),
     ground: sceneManager.findMaterial('Mat_CobblePlaza'),
@@ -1217,6 +1217,7 @@ async function bootstrap(): Promise<void> {
   const driftBot = new DriftAutopilot(driftTrack, driftPhysics);
   racingLine = buildRacingLine(forwardTrack);
   reverseRacingLine = buildRacingLine(reverseTrack);
+  sceneManager.setRacingLine(racingLine, forwardTrack.curvatures);
   opponents = OPPONENT_ROSTER.map((profile) => {
     const oppPhysics = new PorschePhysics(track);
     oppPhysics.setHandlingMode(savedMode);
@@ -1234,6 +1235,7 @@ async function bootstrap(): Promise<void> {
       throttle: 0,
     };
   });
+  sceneManager.sharpCars.push(carRig.root, ...opponents.map((op) => op.rig.root));
   visualFX = new VisualFX(sceneManager.scene, carRig.root);
   ghost = new GhostCar(carRig.root, track);
   sceneManager.scene.add(ghost.root);
@@ -1655,6 +1657,12 @@ async function bootstrap(): Promise<void> {
     },
   };
 
+  function updateFxView(): void {
+    const { camera, renderer } = sceneManager;
+    visualFX.setView(camera, window.innerHeight * renderer.getPixelRatio(), sceneManager.keyLightDirection(), sceneManager.isNight(), sceneManager.isWinter());
+    visualFX.leaveSkids = gameMode !== 'drift'; // the harbour pad draws its own
+  }
+
   function getDriftState(): OuluDriftState {
     const sc = driftScorer;
     const sample = physics.trackSample;
@@ -1984,6 +1992,7 @@ async function bootstrap(): Promise<void> {
 
     if (!render) return;
 
+    updateFxView();
     visualFX.update(dt, physics.position, physics.yaw, physics.velocity, speedMs, physics.tireSlip, physics.braking, controlsEnabled);
     driftScene.update(dt);
     driftScene.skidMarks.update(dt, physics.position, forwardVec, rightVec, controlsEnabled ? physics.tireSlip : 0, physics.position.y + 0.05);
@@ -2075,6 +2084,7 @@ async function bootstrap(): Promise<void> {
     requestAnimationFrame(frame);
 
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    if (racePhase === 'racing') sceneManager.watchFrameRate((now - lastTime) / 1000);
     lastTime = now;
     const instFps = 1 / dt;
     fpsAvg = fpsAvg * 0.92 + instFps * 0.08;
@@ -2145,6 +2155,7 @@ async function bootstrap(): Promise<void> {
     syncCarRigFromPhysics();
     updateOpponents(dt, inPhotoMode);
 
+    if (render) updateFxView();
     if (render) visualFX.update(
       dt,
       physics.position,

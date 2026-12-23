@@ -21,6 +21,10 @@ export interface PropInstanceMeta {
   pos: [number, number, number];
   yaw: number;
   scale: number;
+  /** Tree species (see Vegetation.ts); left to chance when missing. */
+  kind?: number;
+  /** Paint colour of a parked car. */
+  tone?: number;
 }
 
 export interface TrackMeta {
@@ -33,6 +37,15 @@ export interface TrackMeta {
     trees: PropInstanceMeta[];
     lamps: PropInstanceMeta[];
     bollards: PropInstanceMeta[];
+    /** Street life (see blender/street_life.py). */
+    people?: PropInstanceMeta[];
+    cars?: PropInstanceMeta[];
+    stalls?: PropInstanceMeta[];
+    boats?: PropInstanceMeta[];
+    benches?: PropInstanceMeta[];
+    banners?: PropInstanceMeta[];
+    bays?: PropInstanceMeta[];
+    clutter?: PropInstanceMeta[];
   };
 }
 

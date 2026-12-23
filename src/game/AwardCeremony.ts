@@ -89,6 +89,23 @@ function makeTrophy(): THREE.Group {
   return trophy;
 }
 
+let spark: THREE.CanvasTexture | null = null;
+/** Soft round spark for the fireworks. */
+function sparkTexture(): THREE.CanvasTexture {
+  if (spark) return spark;
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.35, 'rgba(255,255,255,0.75)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 32, 32);
+  spark = new THREE.CanvasTexture(c);
+  return spark;
+}
+
 /**
  * Kids Cup award ceremony: a three-step podium on the start straight with the champion's 911 on
  * top, a golden trophy, falling confetti and fireworks, while the camera slowly sweeps the scene.
@@ -138,11 +155,11 @@ export class AwardCeremony {
     }
     // Red carpet leading to the podium.
     const carpet = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.2, 9),
+      new THREE.BoxGeometry(2.4, 9, 0.05),
       new THREE.MeshStandardMaterial({ color: '#8e0b1e', roughness: 0.9 })
     );
     carpet.rotation.x = -Math.PI / 2;
-    carpet.position.set(0, 0.02, STEP_DEPTH / 2 + 4.5);
+    carpet.position.set(0, 0.045, STEP_DEPTH / 2 + 4.5);
     carpet.receiveShadow = true;
     this.root.add(carpet);
 
@@ -226,7 +243,7 @@ export class AwardCeremony {
       rig.root.visible = true;
       // Cars face the camera (+z) at an angle so the 911 silhouette reads.
       rig.root.position.set(step.x, step.height + 0.08, 0.2);
-      rig.root.rotation.set(0, Math.PI + (step.place === 1 ? 0.55 : step.place === 2 ? 0.75 : -0.75), 0);
+      rig.root.rotation.set(0, Math.PI + (step.place === 1 ? 0.24 : step.place === 2 ? 0.32 : -0.32), 0);
       rig.bodyGroup.rotation.set(0, 0, 0);
       for (const w of [rig.wheels.fl, rig.wheels.fr]) if (w) w.rotation.y = 0;
     });
@@ -287,6 +304,7 @@ export class AwardCeremony {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     const mat = new THREE.PointsMaterial({
+        map: sparkTexture(),
       size: 0.55,
       vertexColors: true,
       transparent: true,

@@ -81,7 +81,7 @@ export function poolLightWeight(dist: number, nextUnlitDist: number, blendMeters
 }
 
 /** Car lamp positions in the 911 GT3 body frame (front is -Z), measured from porsche_911.glb. */
-const HEADLIGHT_LOCAL = [new THREE.Vector3(-0.62, 0.66, -1.9), new THREE.Vector3(0.62, 0.66, -1.9)];
+const HEADLIGHT_LOCAL = [new THREE.Vector3(-0.665, 0.735, -1.8), new THREE.Vector3(0.665, 0.735, -1.8)];
 const TAILLIGHT_LOCAL = [new THREE.Vector3(-0.72, 0.78, 2.22), new THREE.Vector3(0.72, 0.78, 2.22)];
 const HEADLIGHT_SOURCE_LOCAL = new THREE.Vector3(0, 0.66, -1.9);
 
@@ -118,7 +118,22 @@ const HEADLIGHT_GLSL = `
   uniform vec3 uHlPos[${MAX_HEADLIGHT_CARS}];
   uniform float uHlIntensity[${MAX_HEADLIGHT_CARS}];
   uniform vec3 uHlColor;
+  uniform sampler2D uLampMap;
+  uniform vec4 uLampArea;
+  uniform vec3 uLampColor;
   varying vec3 vHlWorld;
+
+  // Glow of the street lamps on whatever stands beside them: walls, crowns, parked cars, people.
+  vec3 lampIrradiance(vec3 wp, vec3 nW) {
+    vec3 lamp = texture2D(uLampMap, (wp.xz - uLampArea.xy) * uLampArea.zw).rgb;
+    float toLamp = 6.0 - wp.y;
+    vec3 dir = normalize(vec3(lamp.g, max(lamp.r, 1e-4) * clamp(toLamp * 0.16, -0.6, 0.9), lamp.b) + vec3(0.0, 1e-4, 0.0));
+    float wrap = clamp(dot(nW, dir) * 0.7 + 0.3, 0.0, 1.0);
+    float reach = 1.0 / (1.0 + max(wp.y - 5.0, 0.0) * max(wp.y - 5.0, 0.0) * 0.10);
+    // Flat ground already gets its light from the lamps themselves.
+    float ground = smoothstep(0.75, 0.95, nW.y) * smoothstep(0.9, 0.4, wp.y);
+    return uLampColor * lamp.r * wrap * reach * (1.0 - ground);
+  }
 
   vec3 headlightIrradiance(vec3 wp, vec3 nW) {
     vec3 irr = vec3(0.0);
@@ -149,6 +164,54 @@ export interface HeadlightUniforms {
   uHlPos: { value: THREE.Vector3[] };
   uHlIntensity: { value: number[] };
   uHlColor: { value: THREE.Color };
+  /** Lamp light seen from above: r = strength, gb = direction (x, z) times strength. */
+  uLampMap: { value: THREE.Texture };
+  uLampArea: { value: THREE.Vector4 };
+  uLampColor: { value: THREE.Color };
+}
+
+const LAMP_MAP_SIZE = 512;
+
+/** Bakes every street lamp into one small map of the city, so that far lamps light their surroundings too. */
+function bakeLampMap(heads: Float32Array, count: number): { map: THREE.DataTexture; area: THREE.Vector4 } {
+  const margin = 30;
+  const reach = 26;
+  const box = new THREE.Box2().makeEmpty();
+  for (let i = 0; i < count; i++) box.expandByPoint(new THREE.Vector2(heads[i * 3], heads[i * 3 + 2]));
+  if (box.isEmpty()) box.set(new THREE.Vector2(0, 0), new THREE.Vector2(1, 1));
+  box.expandByScalar(margin);
+  const size = box.getSize(new THREE.Vector2());
+  const n = LAMP_MAP_SIZE;
+  const acc = new Float32Array(n * n * 3);
+  for (let i = 0; i < count; i++) {
+    const cx = ((heads[i * 3] - box.min.x) / size.x) * n;
+    const cz = ((heads[i * 3 + 2] - box.min.y) / size.y) * n;
+    const rx = (reach / size.x) * n;
+    const rz = (reach / size.y) * n;
+    for (let z = Math.max(0, Math.floor(cz - rz)); z < Math.min(n, cz + rz); z++) {
+      for (let x = Math.max(0, Math.floor(cx - rx)); x < Math.min(n, cx + rx); x++) {
+        const dx = ((cx - x - 0.5) / n) * size.x;
+        const dz = ((cz - z - 0.5) / n) * size.y;
+        const d2 = dx * dx + dz * dz;
+        const edge = Math.max(0, 1 - d2 / (reach * reach));
+        const e = (18 / (d2 + 18)) * edge * edge;
+        const k = (z * n + x) * 3;
+        const inv = 1 / Math.sqrt(d2 + 6);
+        acc[k] += e;
+        acc[k + 1] += dx * inv * e;
+        acc[k + 2] += dz * inv * e;
+      }
+    }
+  }
+  const data = new Uint16Array(n * n * 4);
+  for (let i = 0; i < n * n; i++) {
+    for (let c = 0; c < 3; c++) data[i * 4 + c] = THREE.DataUtils.toHalfFloat(acc[i * 3 + c]);
+    data[i * 4 + 3] = THREE.DataUtils.toHalfFloat(1);
+  }
+  const map = new THREE.DataTexture(data, n, n, THREE.RGBAFormat, THREE.HalfFloatType);
+  map.minFilter = map.magFilter = THREE.LinearFilter;
+  map.needsUpdate = true;
+  return { map, area: new THREE.Vector4(box.min.x, box.min.y, 1 / size.x, 1 / size.y) };
 }
 
 export function createHeadlightUniforms(): HeadlightUniforms {
@@ -158,6 +221,9 @@ export function createHeadlightUniforms(): HeadlightUniforms {
     uHlPos: { value: Array.from({ length: MAX_HEADLIGHT_CARS }, () => new THREE.Vector3()) },
     uHlIntensity: { value: new Array(MAX_HEADLIGHT_CARS).fill(0) },
     uHlColor: { value: new THREE.Color('#eef3ff') },
+    uLampMap: { value: new THREE.Texture() },
+    uLampArea: { value: new THREE.Vector4(0, 0, 1, 1) },
+    uLampColor: { value: new THREE.Color(0, 0, 0) },
   };
 }
 
@@ -188,7 +254,7 @@ export function patchMaterialForHeadlights(mat: THREE.Material, uniforms: Headli
         `#include <lights_fragment_end>
         if (uHlCount > 0) {
           vec3 hlN = inverseTransformDirection(normal, viewMatrix);
-          reflectedLight.directDiffuse += headlightIrradiance(vHlWorld, hlN) * BRDF_Lambert(material.diffuseColor);
+          reflectedLight.directDiffuse += (headlightIrradiance(vHlWorld, hlN) + lampIrradiance(vHlWorld, hlN)) * BRDF_Lambert(material.diffuseColor);
         }`
       );
   };
@@ -348,6 +414,10 @@ export class NightLights {
 
     // --- Car headlights: analytic low-beam term patched into every lit material (see patchScene) ---
     this.headlightUniforms = createHeadlightUniforms();
+    const lampMap = bakeLampMap(this.lampHeads, lamps.length);
+    this.headlightUniforms.uLampMap.value = lampMap.map;
+    this.headlightUniforms.uLampArea.value.copy(lampMap.area);
+    this.headlightUniforms.uLampColor.value.copy(LAMP_COLOR).multiplyScalar(11);
 
     // --- Red tail-light spill decals behind every car (one draw call) ---
     const tailTex = makeRadialTexture([
@@ -413,7 +483,9 @@ export class NightLights {
             // Far lamps shrink to small sparkling points instead of vanishing.
             gl_PointSize = clamp(px, 2.5, 220.0);
             float sizeComp = clamp(px / 2.5, 0.25, 1.0);
-            vColor = aColor * facing * sizeComp;
+            // Up close you look into the lens itself; the glare is for lamps further away.
+            float nearLens = aSize < 2.0 ? mix(1.0, 0.16, smoothstep(30.0, 170.0, px)) : 1.0;
+            vColor = aColor * facing * sizeComp * nearLens;
           }
         `,
         fragmentShader: `
@@ -490,14 +562,14 @@ export class NightLights {
       }
       const lampIdx = this.nearestIdx[i];
       const w = poolLightWeight(this.nearestDist[i], nextUnlit, 10);
-      light.intensity = 140 * w;
+      light.intensity = 155 * w;
       light.position.fromArray(this.lampHeads, lampIdx * 3);
       light.target.position.set(light.position.x, light.position.y - 6, light.position.z);
       light.target.updateMatrixWorld();
       this.lampPoolFade[lampIdx] = 1 - w;
     }
     for (let i = 0; i < this.lampCount; i++) {
-      const f = this.lampPoolFade[i] * 0.2;
+      const f = this.lampPoolFade[i] * 0.28;
       this.lampPoolColor.setXYZ(i, LAMP_COLOR.r * f, LAMP_COLOR.g * f, LAMP_COLOR.b * f);
     }
     this.lampPoolColor.needsUpdate = true;

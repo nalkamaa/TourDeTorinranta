@@ -45,6 +45,23 @@ body {
   pointer-events: none !important;
 }
 
+/* Driving: only what the driver reads stays up. Moving the mouse brings the rest back. */
+.perf-pill,
+.sun-control,
+.controls-bar,
+.minimap-tip,
+.hud-bottom-left {
+  transition: opacity 0.6s ease;
+}
+
+#hud-root.hud-quiet .perf-pill,
+#hud-root.hud-quiet .sun-control,
+#hud-root.hud-quiet .controls-bar,
+#hud-root.hud-quiet .minimap-tip,
+#hud-root.hud-quiet .hud-bottom-left:has(.controls-wheel.hidden) {
+  opacity: 0;
+}
+
 .photo-restore-pill {
   position: absolute;
   top: 14px;

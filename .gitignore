@@ -28,3 +28,4 @@ desktop.ini
 # Local env
 .env
 .env.*
+.asset-cache/

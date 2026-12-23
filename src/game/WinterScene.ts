@@ -19,6 +19,8 @@ export const SnowKind = {
   Foliage: 3,
   /** Paint on the road (lines, kerbs, chequers): patchy, mostly swept by tyres. */
   Marking: 4,
+  /** Rails and other folds that catch drifting snow. */
+  Ledge: 5,
 } as const;
 export type SnowKind = (typeof SnowKind)[keyof typeof SnowKind];
 
@@ -53,6 +55,7 @@ export function snowKindForMaterial(name: string): SnowKind | null {
   if (GROUND.has(name)) return SnowKind.Ground;
   if (MARKING.has(name)) return SnowKind.Marking;
   if (name === 'Mat_AutumnFoliage' || name === 'Mat_AutumnFoliageGold') return SnowKind.Foliage;
+  if (name === 'Mat_BarrierRail') return SnowKind.Ledge;
   return SnowKind.Generic;
 }
 
@@ -117,9 +120,13 @@ float snowCoverage(vec3 wp, vec3 wn, vec2 uv0) {
   // uv.x runs across the road, uv.y along it (~10 m per unit).
   float along = uv0.y * 10.0;
   float u = uv0.x + (snowNoise(vec2(along * 0.035, 3.1)) - 0.5) * 0.05;
+  // Crumbled rut edges and scattered lumps.
+  u += (snowNoise(vec2(along * 1.7, uv0.x * 46.0)) - 0.5) * 0.022 + (snowNoise(vec2(along * 6.0, uv0.x * 150.0)) - 0.5) * 0.010;
   float edge = max(smoothstep(0.16, 0.03, u), smoothstep(0.84, 0.97, u));
   float d = min(min(abs(u - 0.31), abs(u - 0.42)), min(abs(u - 0.58), abs(u - 0.69)));
-  float rut = smoothstep(0.035, 0.07, d);
+  float rut = smoothstep(0.040, 0.062, d);
+  // Thin streaks of snow dragged into the ruts.
+  rut = max(rut, 0.34 * smoothstep(0.50, 0.95, snowNoise(vec2(along * 0.45, uv0.x * 74.0))));
   float packedSnow = 0.50 + 0.38 * n;
   float cov = mix(rut * packedSnow, 1.0, edge);
   cov *= smoothstep(0.18, 0.46, n + nFine * 0.28 + 0.22);
@@ -130,7 +137,13 @@ float snowCoverage(vec3 wp, vec3 wn, vec2 uv0) {
   return smoothstep(-0.15, 0.55, up) * smoothstep(0.28, 0.62, n * 0.55 + nFine * 0.6);
 #elif SNOW_KIND == 4
   return smoothstep(0.6, 0.9, up) * smoothstep(0.42, 0.72, n + nFine * 0.25) * 0.85;
+#elif SNOW_KIND == 5
+  // Blown snow packs into the fold of the rail, thinner in places.
+  up = max(up, normalize(cross(dFdx(wp), dFdy(wp))).y);
+  return smoothstep(0.32, 0.5, up) * smoothstep(0.22, 0.42, n + nFine * 0.18);
 #else
+  // Rounded-off normals hide flat tops such as the barrier rail, so look at the real face as well.
+  up = max(up, normalize(cross(dFdx(wp), dFdy(wp))).y);
   return smoothstep(0.55, 0.85, up) * clamp(0.72 + n * 0.38, 0.0, 1.0);
 #endif
 }
@@ -164,8 +177,9 @@ export function patchMaterialForSnow(mat: THREE.Material, uniforms: SnowUniforms
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n#define SNOW_KIND ${kind}\n${SNOW_COMMON_GLSL}`)
       .replace(
-        '#include <map_fragment>',
-        `#include <map_fragment>
+        // After the per-instance colour, or snow on a red car would be red.
+        '#include <color_fragment>',
+        `#include <color_fragment>
         float snowCov = 0.0;
         if (uSnow > 0.001) {
           snowCov = snowCoverage(vSnowWPos, normalize(vSnowWN), vSnowUv) * uSnow;
@@ -214,8 +228,13 @@ export function patchMaterialForSnow(mat: THREE.Material, uniforms: SnowUniforms
           vec3 toCamS = cameraPosition - vSnowWPos;
           float camDist = length(toCamS);
           vec3 Vs = toCamS / max(camDist, 0.001);
-          float glint = snowHash(floor(vSnowWPos.xz * 7.0) + floor(Vs.xz * 9.0));
-          float spark = step(0.994, glint) * snowCov * (1.0 - smoothstep(6.0, 28.0, camDist));
+          vec2 crystal = vSnowWPos.xz * 34.0;
+          vec2 gc = floor(crystal);
+          float g1 = fract(sin(dot(gc, vec2(12.9898, 78.233)) + dot(floor(Vs.xz * 9.0), vec2(3.7, 9.1))) * 43758.5453);
+          vec2 jit = vec2(fract(g1 * 917.3), fract(g1 * 531.7)) * 0.5 + 0.25;
+          float glint = g1;
+          float dotShape = smoothstep(0.24, 0.05, length(fract(crystal) - jit));
+          float spark = step(0.996, glint) * dotShape * snowCov * (1.0 - smoothstep(4.0, 13.0, camDist));
           totalEmissiveRadiance += vec3(0.85, 0.92, 1.0) * spark * (uSnowNight > 0.5 ? 0.35 : 0.9);
         }`
       );
@@ -334,7 +353,7 @@ export class Snowfall {
         void main() {
           vec2 c = gl_PointCoord - 0.5;
           float r = dot(c, c) * 4.0;
-          float a = (1.0 - smoothstep(0.3, 1.0, r)) * vAlpha * 0.95;
+          float a = exp(-r * 2.6) * (1.0 - r) * vAlpha;
           if (a < 0.01) discard;
           gl_FragColor = vec4(uColor, a);
         }
