@@ -39,6 +39,7 @@ export class VisualFX {
   private readonly brakeGlowGroup = new THREE.Group();
   private readonly brakeSprites: THREE.Sprite[] = [];
   private brakeHeat = 0;
+  private leftWheelNext = true;
 
   // Scratch vectors to avoid GC pressure
   private readonly tmpWorld = new THREE.Vector3();
@@ -309,11 +310,10 @@ export class VisualFX {
         const rate = 26 + emitStrength * 60; // puffs per second (across both rear wheels)
         this.emitAccum += dt * rate;
 
-        let sideToggle = 0;
         while (this.emitAccum >= 1.0) {
           this.emitAccum -= 1.0;
-          const side = sideToggle % 2 === 0 ? -0.78 : 0.78;
-          sideToggle++;
+          const side = this.leftWheelNext ? -0.78 : 0.78;
+          this.leftWheelNext = !this.leftWheelNext;
           this.tmpWorld
             .copy(carPos)
             .addScaledVector(this.tmpFwd, -1.28)
