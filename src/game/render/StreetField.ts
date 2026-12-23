@@ -69,6 +69,15 @@ export const STREET_GROUND_GLSL = /* glsl */ `
   float yard = smoothstep(-yw, yw, yardE) * step(0.34, pickYard);
   bool lawn = pickYard > 0.68;
   vec3 yardCol = lawn ? texture2D(uLawn, vSurfW.xz / 2.8).rgb * vec3(1.0, 1.12, 0.66) * (0.8 + 0.4 * sFbm(vSurfW.xz * 0.4)) : tarCol * 1.08;
+  if (!lawn) {
+    // Two double rows of parking bays.
+    float row = abs(abs(bf.y) - 6.0);
+    float lw = fwidth(bf.x) + 0.01;
+    float bay = 1.0 - smoothstep(0.05, 0.05 + lw, abs(fract(bf.x / 2.6 + 0.5) - 0.5) * 2.6);
+    float mid = 1.0 - smoothstep(0.05, 0.05 + lw, row);
+    float paint = max(bay * step(row, 5.0) * step(abs(bf.y), 11.0), mid) * step(abs(bf.x), 16.95) * (0.05 / (0.05 + lw)) * 1.6;
+    yardCol = mix(yardCol, vec3(0.55), clamp(paint, 0.0, 1.0) * (0.5 + 0.4 * sNoise(vSurfW.xz * 3.0)));
+  }
   diffuseColor.rgb = mix(diffuseColor.rgb, yardCol, yard);
   float edging = (1.0 - smoothstep(0.10, 0.10 + yw, abs(yardE + 0.10))) * step(0.34, pickYard);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.30, 0.29, 0.275), edging);

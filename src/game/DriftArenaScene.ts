@@ -141,6 +141,7 @@ export class DriftArenaScene {
     this.buildStartGantry();
     this.buildFloodlights();
     this.buildContainers();
+    this.buildCranes();
     this.skidMarks = new SkidMarks();
     this.group.add(this.skidMarks.mesh);
 
@@ -657,27 +658,47 @@ export class DriftArenaScene {
     geo.translate(0, 1.295, 0);
     const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.62, metalness: 0.25 });
     const colors = ['#b5402c', '#1f5f8b', '#2f7d4f', '#d08a1e', '#6d6f73', '#8a2f4b'];
-    // Stacks in local frame: [x, z, yawDeg, levels]. Kept clear of the course by a check below.
-    const stacks: Array<[number, number, number, number]> = [
-      [40, 38, 8, 2], [47, 41, 8, 1], [30, 60, -20, 3], [70, 58, 90, 2], [58, 30, 30, 1],
-      [-30, -30, 0, 2], [-22, -30, 0, 1], [150, 40, 90, 2], [150, 48, 90, 3], [122, 128, 15, 2],
-      [-40, 95, 60, 2], [10, 120, 0, 1],
-    ];
+    // Rows of stacks along the edges of the pad and a few islands in the middle, clear of the course.
+    const bounds = this.layout.localBounds;
+    let seed = 20;
+    const rnd = () => {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    };
+    const quay = worldToArena(CAUSEWAY_QUAY.x, CAUSEWAY_QUAY.z);
     const placements: Array<{ x: number; z: number; yaw: number; y: number; color: string }> = [];
-    let ci = 0;
-    for (const [lx, lz, yawDeg, levels] of stacks) {
+    const stack = (lx: number, lz: number, yawDeg: number, levels: number, clearance: number) => {
+      if (lx < bounds.minX - 20 || lx > bounds.maxX + 20 || lz < bounds.minZ - 20 || lz > bounds.maxZ + 20) return;
+      // Leave the way to the causeway open.
+      const toQuay = Math.hypot(quay.x, quay.z) || 1;
+      if ((lx * quay.x + lz * quay.z) / toQuay > 0 && Math.hypot(lx - Math.min(bounds.maxX + 20, Math.max(bounds.minX - 20, quay.x)), lz - Math.min(bounds.maxZ + 20, Math.max(bounds.minZ - 20, quay.z))) < 34) return;
       const w = arenaToWorld(lx, lz);
       const sample = this.track.projectPoint(new THREE.Vector3(w.x, 0, w.z));
-      if (Math.abs(sample.lateralOffset) < ARENA_HALF_WIDTH + 5) continue;
+      if (Math.abs(sample.lateralOffset) < ARENA_HALF_WIDTH + clearance) return;
       for (let l = 0; l < levels; l++) {
         placements.push({
           x: w.x,
           z: w.z,
-          yaw: (yawDeg * Math.PI) / 180 - this.layout.headingRad + (l % 2) * 0.04,
+          yaw: (yawDeg * Math.PI) / 180 - this.layout.headingRad + (rnd() - 0.5) * 0.02,
           y: ARENA_PAD_Y + l * 2.59,
-          color: colors[ci++ % colors.length],
+          color: colors[Math.floor(rnd() * colors.length)],
         });
       }
+    };
+    for (let x = bounds.minX - 14; x < bounds.maxX + 14; x += 6.5) {
+      for (const [z, row] of [[bounds.minZ - 17, 0], [bounds.maxZ + 17, 0], [bounds.maxZ + 14.3, 1]] as const) {
+        if (Math.floor((x - bounds.minX) / 32) % 3 === 1) continue;
+        if (rnd() < 0.82) stack(x, z, 0, 1 + Math.floor(rnd() * (row ? 2 : 3.2)), 9);
+      }
+    }
+    for (let z = bounds.minZ - 8; z < bounds.maxZ + 8; z += 6.5) {
+      if (Math.floor((z - bounds.minZ) / 26) % 2 === 1) continue;
+      if (rnd() < 0.85) stack(bounds.maxX + 17, z, 90, 1 + Math.floor(rnd() * 3.2), 9);
+    }
+    const mx = (bounds.minX + bounds.maxX) / 2;
+    const mz = (bounds.minZ + bounds.maxZ) / 2;
+    for (const [ox, oz] of [[-34, -6], [6, 4], [30, -10]]) {
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) if (rnd() < 0.8) stack(mx + ox + i * 6.4, mz + oz + j * 2.7, 0, 1 + Math.floor(rnd() * 2.3), 11);
     }
     const inst = new THREE.InstancedMesh(geo, mat, Math.max(1, placements.length));
     inst.count = placements.length;
@@ -694,6 +715,57 @@ export class DriftArenaScene {
     inst.castShadow = true;
     inst.name = 'DriftArena_Containers';
     this.group.add(inst);
+  }
+
+  /** Two ship-to-shore cranes on the seaward edge give the harbour its skyline. */
+  private buildCranes(): void {
+    const b = this.layout.localBounds;
+    const steel: THREE.BufferGeometry[] = [];
+    const dark: THREE.BufferGeometry[] = [];
+    const beam = (from: [number, number, number], to: [number, number, number], w: number, list = steel) => {
+      const a = new THREE.Vector3(...from);
+      const d = new THREE.Vector3(...to).sub(a);
+      const g = new THREE.BoxGeometry(w, w, d.length());
+      g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), d.clone().normalize()));
+      g.translate(a.x + d.x / 2, a.y + d.y / 2, a.z + d.z / 2);
+      list.push(g.toNonIndexed());
+    };
+    const y0 = ARENA_PAD_Y;
+    for (const cx of [b.minX + (b.maxX - b.minX) * 0.28, b.minX + (b.maxX - b.minX) * 0.78]) {
+      const z = b.maxZ + 17;
+      for (const sx of [-8, 8]) {
+        for (const sz of [-6.5, 6.5]) {
+          beam([cx + sx, y0, z + sz], [cx + sx, y0 + 27, z + sz], 0.95);
+          beam([cx + sx - 2.4, y0 + 0.6, z + sz], [cx + sx + 2.4, y0 + 0.6, z + sz], 1.0, dark);
+        }
+        beam([cx + sx, y0 + 11, z - 6.5], [cx + sx, y0 + 11, z + 6.5], 0.8);
+        beam([cx + sx, y0 + 27, z - 6.5], [cx + sx, y0 + 27, z + 6.5], 0.9);
+        beam([cx + sx, y0 + 11.4, z - 6.5], [cx + sx, y0 + 26.6, z + 6.5], 0.45);
+      }
+      for (const sz of [-6.5, 6.5]) beam([cx - 8, y0 + 27, z + sz], [cx + 8, y0 + 27, z + sz], 0.9);
+      for (const sx of [-1.9, 1.9]) {
+        beam([cx + sx, y0 + 28.6, z - 16], [cx + sx, y0 + 28.6, z + 40], 1.1);
+        beam([cx + sx, y0 + 43, z + 1], [cx + sx, y0 + 29.2, z + 37], 0.26);
+        beam([cx + sx, y0 + 43, z + 1], [cx + sx, y0 + 29.2, z + 20], 0.26);
+        beam([cx + sx, y0 + 43, z + 1], [cx + sx, y0 + 29.2, z - 14], 0.26);
+        beam([cx + sx * 2.4, y0 + 27, z - 5], [cx + sx, y0 + 43, z + 1], 0.6);
+        beam([cx + sx * 2.4, y0 + 27, z + 6.5], [cx + sx, y0 + 43, z + 1], 0.6);
+      }
+      for (let k = -14; k < 40; k += 6) beam([cx - 1.9, y0 + 28.6, z + k], [cx + 1.9, y0 + 28.6, z + k], 0.35);
+      const house = new THREE.BoxGeometry(5.6, 4.0, 8.5);
+      house.translate(cx, y0 + 31.2, z - 9);
+      steel.push(house.toNonIndexed());
+      const cab = new THREE.BoxGeometry(2.4, 2.4, 2.8);
+      cab.translate(cx, y0 + 26.4, z + 9);
+      dark.push(cab.toNonIndexed());
+    }
+    for (const [list, color, name] of [[steel, '#2f5f8c', 'DriftArena_Cranes'], [dark, '#23272b', 'DriftArena_CraneParts']] as const) {
+      const mesh = new THREE.Mesh(mergeGeometries(list), new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.2 }));
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.name = name;
+      this.localGroup().add(mesh);
+    }
   }
 
   /** Light up a clipping point after the car hits it. */

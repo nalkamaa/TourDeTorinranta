@@ -1066,10 +1066,10 @@ export class GoldenHourScene {
         this.applyPBRSet(std, copperDomePBR, { roughness: 1.0, metalness: 0.42, normalScale: 0.95, envMapIntensity: 1.15 });
       } else if (std.name === 'Mat_BarrierRail') {
         // Matte-satin galvanized Armco steel (eliminates sky-blue shadow reflection & blinding white grazing bloom!)
-        std.color.set('#8f949c');
-        std.roughness = 0.58;
-        std.metalness = 0.48;
-        std.envMapIntensity = 0.46;
+        std.color.set('#8b8c8c');
+        std.roughness = 0.62;
+        std.metalness = 0.12;
+        std.envMapIntensity = 0.4;
         std.needsUpdate = true;
       } else if (std.name === 'Mat_DarkRoof' || std.name === 'Mat_Bldg_Roof' || std.name === 'Mat_Bldg_RoofMetal') {
         this.applyPBRSet(std, standingSeamRoofPBR, {
@@ -1275,8 +1275,9 @@ export class GoldenHourScene {
             std.envMapIntensity = 1.1;
             std.needsUpdate = true;
           } else if (std.name === 'Mat_Tire') {
-            std.roughness = 0.86;
-            std.envMapIntensity = 0.35;
+            std.color.set('#303134');
+            std.roughness = 0.78;
+            std.envMapIntensity = 0.7;
             std.needsUpdate = true;
           }
         }

@@ -138,11 +138,11 @@ export class AwardCeremony {
     }
     // Red carpet leading to the podium.
     const carpet = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.2, 9),
+      new THREE.BoxGeometry(2.4, 9, 0.05),
       new THREE.MeshStandardMaterial({ color: '#8e0b1e', roughness: 0.9 })
     );
     carpet.rotation.x = -Math.PI / 2;
-    carpet.position.set(0, 0.02, STEP_DEPTH / 2 + 4.5);
+    carpet.position.set(0, 0.045, STEP_DEPTH / 2 + 4.5);
     carpet.receiveShadow = true;
     this.root.add(carpet);
 
@@ -226,7 +226,7 @@ export class AwardCeremony {
       rig.root.visible = true;
       // Cars face the camera (+z) at an angle so the 911 silhouette reads.
       rig.root.position.set(step.x, step.height + 0.08, 0.2);
-      rig.root.rotation.set(0, Math.PI + (step.place === 1 ? 0.55 : step.place === 2 ? 0.75 : -0.75), 0);
+      rig.root.rotation.set(0, Math.PI + (step.place === 1 ? 0.24 : step.place === 2 ? 0.32 : -0.32), 0);
       rig.bodyGroup.rotation.set(0, 0, 0);
       for (const w of [rig.wheels.fl, rig.wheels.fr]) if (w) w.rotation.y = 0;
     });
