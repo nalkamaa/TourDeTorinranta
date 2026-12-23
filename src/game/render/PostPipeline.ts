@@ -487,8 +487,8 @@ export class PostPipeline {
     (f.uCamWorld.value as THREE.Matrix4).copy(camera.matrixWorld);
     (f.uPrevViewProj.value as THREE.Matrix4).copy(this.hasHistory ? this.prevViewProj : this.viewProj);
     this.prevViewProj.copy(this.viewProj);
-    // A 1/80 s shutter whatever the frame rate.
-    f.uBlur.value = this.motionBlur && this.hasHistory ? Math.min(1, 1 / 80 / Math.max(dt, 1 / 240)) : 0;
+    // A 1/140 s shutter whatever the frame rate.
+    f.uBlur.value = this.motionBlur && this.hasHistory ? Math.min(1, 1 / 140 / Math.max(dt, 1 / 240)) : 0;
     this.hasHistory = true;
     const inv = f.uCarInv.value as THREE.Matrix4[];
     const n = Math.min(sharpCars.length, MAX_SHARP_CARS);

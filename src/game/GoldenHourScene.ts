@@ -2,6 +2,7 @@ import type { CarPaint, PaintFinish } from './Garage';
 import * as THREE from 'three';
 import { SurfaceLibrary, applySurface, makeRaceLineTexture } from './render/Surfaces';
 import { StreetLife, createBannerAtlas, createNettingTexture } from './render/StreetLife';
+import { QUALITY_LEVELS, QualityGovernor } from './render/QualityGovernor';
 import { Vegetation } from './render/Vegetation';
 import { WorldMaterials } from './render/WorldMaterials';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -148,6 +149,7 @@ export class GoldenHourScene {
 
   private carRig: CarRig | null = null;
   private vegetation: Vegetation | null = null;
+  private readonly quality = new QualityGovernor();
   private streetLife: StreetLife | null = null;
   private world: WorldMaterials | null = null;
   private readonly windowEmissiveMats: Array<{ mat: THREE.MeshStandardMaterial; baseIntensity: number }> = [];
@@ -167,7 +169,7 @@ export class GoldenHourScene {
   constructor(canvas: HTMLCanvasElement) {
     // The street is drawn into an HDR target and finished by PostPipeline; the garage draws straight to the canvas.
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    const pr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const pr = Math.min(window.devicePixelRatio || 1, QUALITY_LEVELS[this.quality.level].maxPixelRatio);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.NoToneMapping;
@@ -312,6 +314,11 @@ export class GoldenHourScene {
 
   getSunElevationDeg(): number {
     return this.sunElevationDeg;
+  }
+
+  /** Direction towards the sun or the moon. */
+  keyLightDirection(): THREE.Vector3 {
+    return this.keyLightDir;
   }
 
   isNight(): boolean {
@@ -1447,6 +1454,16 @@ export class GoldenHourScene {
     }
   }
 
+  /** Lightens the picture if the computer cannot keep up. Call once per drawn frame while driving. */
+  watchFrameRate(dtSec: number): void {
+    if (!this.quality.sample(dtSec)) return;
+    const q = QUALITY_LEVELS[this.quality.level];
+    this.post.ambientOcclusion = q.ambientOcclusion;
+    this.post.motionBlur = q.motionBlur;
+    this.water.reflections = q.waterMirror;
+    this.resize();
+  }
+
   resize(): void {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
@@ -1456,7 +1473,7 @@ export class GoldenHourScene {
   private applySize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const pr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const pr = Math.min(window.devicePixelRatio || 1, QUALITY_LEVELS[this.quality.level].maxPixelRatio);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
     this.post.setSize(w * pr, h * pr);

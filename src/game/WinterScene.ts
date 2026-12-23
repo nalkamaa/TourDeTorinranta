@@ -218,8 +218,10 @@ export function patchMaterialForSnow(mat: THREE.Material, uniforms: SnowUniforms
           vec3 toCamS = cameraPosition - vSnowWPos;
           float camDist = length(toCamS);
           vec3 Vs = toCamS / max(camDist, 0.001);
-          float glint = snowHash(floor(vSnowWPos.xz * 7.0) + floor(Vs.xz * 9.0));
-          float spark = step(0.994, glint) * snowCov * (1.0 - smoothstep(6.0, 28.0, camDist));
+          vec2 crystal = vSnowWPos.xz * 34.0;
+          float glint = snowHash(floor(crystal) + floor(Vs.xz * 9.0));
+          float dotShape = smoothstep(0.42, 0.12, length(fract(crystal) - 0.5));
+          float spark = step(0.996, glint) * dotShape * snowCov * (1.0 - smoothstep(4.0, 13.0, camDist));
           totalEmissiveRadiance += vec3(0.85, 0.92, 1.0) * spark * (uSnowNight > 0.5 ? 0.35 : 0.9);
         }`
       );

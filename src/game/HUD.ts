@@ -446,6 +446,7 @@ export class HUD {
         </div>
       </div>
     `;
+    this.setupQuietMode();
 
     this.fpsEl = root.querySelector('#hud-fps')!;
     this.drawsEl = root.querySelector('#hud-draws')!;
@@ -887,6 +888,19 @@ export class HUD {
   setSunSliderDeg(deg: number): void {
     this.sunSlider.value = `${deg}`;
     this.sunValEl.textContent = `${deg.toFixed(1)}°`;
+  }
+
+  /** While driving, the buttons and key hints fade away until the mouse moves. */
+  private setupQuietMode(): void {
+    let timer = 0;
+    const wake = () => {
+      this.root.classList.remove('hud-quiet');
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => this.root.classList.add('hud-quiet'), 6000);
+    };
+    window.addEventListener('pointermove', wake);
+    window.addEventListener('pointerdown', wake);
+    wake();
   }
 
   setHudHidden(hidden: boolean, clean = false): boolean {

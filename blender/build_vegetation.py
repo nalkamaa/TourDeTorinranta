@@ -467,17 +467,18 @@ def make_broadleaf(kind_i, seed, lod, mats):
             if lod == 0:
                 t.tube(sub, [max(0.006, r0 * 0.30 * (1 - 0.7 * i / 3)) for i in range(4)], 3, [0.5, 0.6, 0.7, 0.8])
             for a, b, w in ((2, 3, 0.8), (1, 2, 0.65), (0, 1, 0.6)):
-                for _ in range(2):
-                    m = sub[a].lerp(sub[b], rng.random()) + Vector((rng.gauss(0, 0.13), rng.gauss(0, 0.13), rng.gauss(0, 0.13)))
+                for _ in range(2 if birch else 3):
+                    js = 0.13 if birch else 0.27
+                    m = sub[a].lerp(sub[b], rng.random()) + Vector((rng.gauss(0, js), rng.gauss(0, js), rng.gauss(0, js)))
                     tips.append((m, (sub[b] - sub[a]).normalized(), w))
     top = trunk[-1]
     for _ in range(12):
         tips.append((top - Vector((0, 0, rng.random() * 0.9)), Vector((rng.gauss(0, 0.6), rng.gauss(0, 0.6), 0.6)).normalized(), 0.8))
 
-    keep = 1.0 if lod == 0 else 0.17
-    size = 0.80 if birch else 0.78
+    keep = 1.0 if lod == 0 else 0.30
+    size = 0.80 if birch else 0.64
     if lod:
-        size *= 2.0
+        size *= 1.55
     zs = [p.z for p, _, _ in tips]
     zmin, zmax = min(zs), max(zs)
     rmax = max(math.hypot(p.x, p.y) for p, _, _ in tips)

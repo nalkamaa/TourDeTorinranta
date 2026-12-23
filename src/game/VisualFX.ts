@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SkidMarks } from './DriftArenaScene';
 
 interface SmokeParticle {
   alive: boolean;
@@ -21,9 +22,13 @@ interface SmokeParticle {
 export class VisualFX {
   readonly smokePoints: THREE.Points;
   private readonly pool: SmokeParticle[] = [];
-  private readonly maxParticles = 72;
+  private readonly maxParticles = 140;
   private poolCursor = 0;
   private emitAccum = 0;
+  private readonly smokeUniforms: { uMap: { value: THREE.Texture }; uTint: { value: THREE.Color }; uSunTint: { value: THREE.Color }; uSunView: { value: THREE.Vector3 }; uScale: { value: number } };
+  private readonly skids: SkidMarks;
+  private winter = false;
+  leaveSkids = true;
 
   private readonly positions: Float32Array;
   private readonly sizes: Float32Array;
@@ -71,30 +76,38 @@ export class VisualFX {
     this.geo.setAttribute('aRot', new THREE.BufferAttribute(this.rots, 1));
 
     const smokeTex = this.createSmokeTexture();
+    this.smokeUniforms = {
+      uMap: { value: smokeTex },
+      uTint: { value: new THREE.Color(0.34, 0.33, 0.35) },
+      uSunTint: { value: new THREE.Color(0.75, 0.48, 0.28) },
+      uSunView: { value: new THREE.Vector3(0, 1, 0) },
+      uScale: { value: 700 },
+    };
+    this.skids = new SkidMarks();
+    scene.add(this.skids.mesh);
     const smokeMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uMap: { value: smokeTex },
-        uTint: { value: new THREE.Color('#ecd8c4') },
-        uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 1.5) },
-      },
+      uniforms: this.smokeUniforms,
       vertexShader: `
         attribute float aSize;
         attribute float aAlpha;
         attribute float aRot;
         varying float vAlpha;
         varying float vRot;
-        uniform float uPixelRatio;
+        uniform float uScale;
         void main() {
-          vAlpha = aAlpha;
           vRot = aRot;
           vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = aSize * uPixelRatio * (340.0 / max(-mvPos.z, 1.0));
+          gl_PointSize = min(900.0, aSize * uScale / max(-mvPos.z, 0.6));
+          // Puffs thin out right in front of the lens.
+          vAlpha = aAlpha * smoothstep(0.8, 3.0, -mvPos.z);
           gl_Position = projectionMatrix * mvPos;
         }
       `,
       fragmentShader: `
         uniform sampler2D uMap;
         uniform vec3 uTint;
+        uniform vec3 uSunTint;
+        uniform vec3 uSunView;
         varying float vAlpha;
         varying float vRot;
         void main() {
@@ -106,7 +119,11 @@ export class VisualFX {
           vec4 tex = texture2D(uMap, ruv);
           float a = tex.a * vAlpha;
           if (a <= 0.004) discard;
-          gl_FragColor = vec4(uTint * tex.rgb, a);
+          // The puff is shaded like a soft ball lit by the low sun.
+          vec2 q = vec2(uv.x, -uv.y) * 2.0;
+          vec3 n = vec3(q, sqrt(max(0.0, 1.0 - dot(q, q))));
+          float lit = clamp(dot(n, uSunView) * 0.6 + 0.4, 0.0, 1.0);
+          gl_FragColor = vec4((uTint + uSunTint * lit) * mix(0.8, 1.1, tex.r), a);
         }
       `,
       transparent: true,
@@ -157,24 +174,34 @@ export class VisualFX {
     const ctx = c.getContext('2d')!;
     ctx.clearRect(0, 0, size, size);
 
-    // Layered offset soft puffs for organic billowing smoke
-    const blobs: Array<[number, number, number, number]> = [
-      [64, 64, 56, 0.55],
-      [48, 56, 38, 0.38],
-      [78, 58, 36, 0.34],
-      [60, 78, 38, 0.32],
-      [68, 46, 32, 0.28],
-    ];
-    for (const [bx, by, br, ba] of blobs) {
-      const g = ctx.createRadialGradient(bx, by, br * 0.1, bx, by, br);
-      g.addColorStop(0, `rgba(255, 250, 245, ${ba})`);
-      g.addColorStop(0.55, `rgba(225, 218, 212, ${ba * 0.55})`);
-      g.addColorStop(1, 'rgba(200, 195, 192, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(bx, by, br, 0, Math.PI * 2);
-      ctx.fill();
+    // Billowing puff: fractal noise eating into a soft disc.
+    const img = ctx.createImageData(size, size);
+    const grid = new Float32Array(33 * 33);
+    for (let i = 0; i < grid.length; i++) grid[i] = Math.random();
+    const noise = (x: number, y: number) => {
+      const xi = Math.floor(x);
+      const yi = Math.floor(y);
+      const fx = x - xi;
+      const fy = y - yi;
+      const u = fx * fx * (3 - 2 * fx);
+      const v = fy * fy * (3 - 2 * fy);
+      const g = (a: number, b: number) => grid[(b & 31) * 33 + (a & 31)];
+      return (g(xi, yi) * (1 - u) + g(xi + 1, yi) * u) * (1 - v) + (g(xi, yi + 1) * (1 - u) + g(xi + 1, yi + 1) * u) * v;
+    };
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const v = y / size;
+        const n = noise(u * 4, v * 4) * 0.5 + noise(u * 9 + 7, v * 9 + 3) * 0.3 + noise(u * 19 + 1, v * 19 + 11) * 0.2;
+        const r = Math.hypot(u - 0.5, v - 0.5) * 2;
+        const disc = Math.max(0, 1 - r * r);
+        const a = THREE.MathUtils.smoothstep(disc * (0.45 + n), 0.12, 0.95) * Math.min(1, disc * 2.5);
+        const k = (y * size + x) * 4;
+        img.data[k] = img.data[k + 1] = img.data[k + 2] = 120 + n * 135;
+        img.data[k + 3] = a * 255;
+      }
     }
+    ctx.putImageData(img, 0, 0);
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
@@ -208,7 +235,7 @@ export class VisualFX {
 
     p.alive = true;
     p.age = 0;
-    p.maxAge = 0.65 + Math.random() * 0.55;
+    p.maxAge = 0.9 + intensity * 0.9 + Math.random() * 0.6;
     p.pos.copy(origin);
     p.pos.x += (Math.random() - 0.5) * 0.22;
     p.pos.y += 0.08 + Math.random() * 0.10;
@@ -216,14 +243,14 @@ export class VisualFX {
 
     p.vel.set(
       baseVel.x * 0.16 + (Math.random() - 0.5) * 1.4,
-      0.75 + Math.random() * 0.85,
+      0.35 + Math.random() * 0.55,
       baseVel.z * 0.16 + (Math.random() - 0.5) * 1.4
     );
-    p.sizeStart = 0.42 + intensity * 0.28;
-    p.sizeEnd = 1.9 + intensity * 1.6;
+    p.sizeStart = 0.5 + intensity * 0.3;
+    p.sizeEnd = 2.4 + intensity * 2.6;
     p.rot = Math.random() * Math.PI * 2;
-    p.rotVel = (Math.random() - 0.5) * 2.2;
-    p.baseAlpha = Math.min(0.46, 0.18 + intensity * 0.28);
+    p.rotVel = (Math.random() - 0.5) * 1.3;
+    p.baseAlpha = Math.min(0.5, 0.12 + intensity * 0.4);
   }
 
   update(
@@ -236,6 +263,10 @@ export class VisualFX {
     braking: boolean,
     active: boolean
   ): void {
+    this.tmpFwd.set(-Math.sin(carYaw), 0, -Math.cos(carYaw));
+    this.tmpRight.set(Math.cos(carYaw), 0, -Math.sin(carYaw));
+    this.skids.update(dt, carPos, this.tmpFwd, this.tmpRight, active && this.leaveSkids && !this.winter ? tireSlip : 0, carPos.y + 0.016);
+
     // 1. Brake-disc thermal glow
     const hardBrake = active && braking && speedMs > 9.0;
     const heatRate = hardBrake ? Math.min(1.0, (speedMs - 6.0) / 28.0) * 2.4 : -0.85;
@@ -261,13 +292,13 @@ export class VisualFX {
     if (active) {
       const driftEmit = tireSlip > 0.26 ? (tireSlip - 0.22) * 1.3 : 0;
       const brakeEmit = braking && speedMs > 18 ? Math.min(0.65, (speedMs - 16) / 36) : 0;
-      const emitStrength = Math.max(driftEmit, brakeEmit);
+      // On snow the tyres throw up powder instead of smoke, at any speed.
+      const powder = this.winter && speedMs > 6 ? Math.min(0.75, speedMs / 60 + driftEmit) : 0;
+      const emitStrength = Math.max(driftEmit, this.winter ? 0 : brakeEmit * 0.6, powder);
 
       if (emitStrength > 0.08) {
         const rate = 18 + emitStrength * 38; // puffs per second (across both rear wheels)
         this.emitAccum += dt * rate;
-        this.tmpFwd.set(-Math.sin(carYaw), 0, -Math.cos(carYaw));
-        this.tmpRight.set(Math.cos(carYaw), 0, -Math.sin(carYaw));
 
         let sideToggle = 0;
         while (this.emitAccum >= 1.0) {
@@ -328,7 +359,26 @@ export class VisualFX {
     }
   }
 
+  /** Light on the smoke, and the size of a metre on screen at one metre's distance. */
+  setView(camera: THREE.PerspectiveCamera, renderHeightPx: number, sunDir: THREE.Vector3, night: boolean, winter: boolean): void {
+    this.winter = winter;
+    const u = this.smokeUniforms;
+    u.uScale.value = renderHeightPx / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5));
+    u.uSunView.value.copy(sunDir).transformDirection(camera.matrixWorldInverse);
+    if (night) {
+      u.uTint.value.setRGB(0.045, 0.045, 0.06);
+      u.uSunTint.value.setRGB(0.05, 0.045, 0.045);
+    } else if (winter) {
+      u.uTint.value.setRGB(0.42, 0.43, 0.5);
+      u.uSunTint.value.setRGB(0.6, 0.48, 0.38);
+    } else {
+      u.uTint.value.setRGB(0.27, 0.265, 0.29);
+      u.uSunTint.value.setRGB(0.55, 0.37, 0.24);
+    }
+  }
+
   reset(): void {
+    this.skids.clear();
     this.brakeHeat = 0;
     this.emitAccum = 0;
     for (const sp of this.brakeSprites) sp.visible = false;
